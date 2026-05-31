@@ -69,20 +69,6 @@ urlpatterns = [
     path("customers/<int:pk>/type/", views.customer_set_type, name="customer_set_type"),
     # Sale products (sellable SKUs) — distinct from /products/ (ingredients).
     path("sale-products/", views.sale_products, name="sale_products"),
-    # TEMP: design-system previews (2a: list + detail + new/edit). Distinct
-    # namespace so they never collide with the real routes. Remove on cutover.
-    path("sale-products-ds-preview/", views.sale_products_ds_preview,
-         name="sale_products_ds_preview"),
-    path("sale-products-ds-preview/new/", views.sale_product_new_ds_preview,
-         name="sale_product_new_ds_preview"),
-    path("sale-products-ds-preview/link-review/", views.sale_product_link_review_ds_preview,
-         name="sale_product_link_review_ds_preview"),
-    path("sale-products-ds-preview/confirm-sage/", views.sale_product_confirm_sage_ds_preview,
-         name="sale_product_confirm_sage_ds_preview"),
-    path("sale-products-ds-preview/<int:pk>/", views.sale_product_detail_ds_preview,
-         name="sale_product_detail_ds_preview"),
-    path("sale-products-ds-preview/<int:pk>/edit/", views.sale_product_edit_ds_preview,
-         name="sale_product_edit_ds_preview"),
     path("sale-products/new/", views.sale_product_new, name="sale_product_new"),
     path("sale-products/link-review/", views.sale_product_link_review,
          name="sale_product_link_review"),

@@ -2048,7 +2048,7 @@ def _recipe_suggestions(name, all_recipes, *, n=5, threshold=0.5):
 
 
 @login_required
-def sale_products(request, template_name="stock/sale_products.html",
+def sale_products(request, template_name="stock/sale_products_bp.html",
                   detail_url="sale_product_detail", edit_url="sale_product_edit",
                   new_url="sale_product_new",
                   review_url="sale_product_link_review"):
@@ -2074,7 +2074,7 @@ def sale_products(request, template_name="stock/sale_products.html",
 
 
 @login_required
-def sale_product_detail(request, pk, template_name="stock/sale_product_detail.html",
+def sale_product_detail(request, pk, template_name="stock/sale_product_detail_bp.html",
                         list_url="sale_products", detail_url="sale_product_detail",
                         edit_url="sale_product_edit",
                         review_url="sale_product_link_review"):
@@ -2233,7 +2233,7 @@ def _parse_link_form(post):
 
 
 @login_required
-def sale_product_new(request, template_name="stock/sale_product_form.html",
+def sale_product_new(request, template_name="stock/sale_product_form_bp.html",
                      list_url="sale_products", detail_url="sale_product_detail"):
     """Create a sale product by hand.
 
@@ -2306,7 +2306,7 @@ def sale_product_new(request, template_name="stock/sale_product_form.html",
 
 
 @login_required
-def sale_product_edit(request, pk, template_name="stock/sale_product_form.html",
+def sale_product_edit(request, pk, template_name="stock/sale_product_form_bp.html",
                       list_url="sale_products", detail_url="sale_product_detail"):
     """Edit a sale product including its quantified, polymorphic link.
 
@@ -2403,63 +2403,6 @@ def sale_product_edit(request, pk, template_name="stock/sale_product_form.html",
                       list_url=list_url, detail_url=detail_url))
 
 
-# TEMPORARY design-system previews — Sale Products 2a (list + detail +
-# new/edit only; link-review is 2b). Each delegates to the real view with the
-# BP template + the preview namespace so the section self-links. Real
-# /sale-products/... stays old-shell. Remove on cutover.
-@login_required
-def sale_products_ds_preview(request):
-    return sale_products(
-        request, template_name="stock/sale_products_bp.html",
-        detail_url="sale_product_detail_ds_preview",
-        edit_url="sale_product_edit_ds_preview",
-        new_url="sale_product_new_ds_preview",
-        review_url="sale_product_link_review")
-
-
-@login_required
-def sale_product_detail_ds_preview(request, pk):
-    return sale_product_detail(
-        request, pk, template_name="stock/sale_product_detail_bp.html",
-        list_url="sale_products_ds_preview",
-        detail_url="sale_product_detail_ds_preview",
-        edit_url="sale_product_edit_ds_preview",
-        review_url="sale_product_link_review")
-
-
-@login_required
-def sale_product_new_ds_preview(request):
-    return sale_product_new(
-        request, template_name="stock/sale_product_form_bp.html",
-        list_url="sale_products_ds_preview",
-        detail_url="sale_product_detail_ds_preview")
-
-
-@login_required
-def sale_product_edit_ds_preview(request, pk):
-    return sale_product_edit(
-        request, pk, template_name="stock/sale_product_form_bp.html",
-        list_url="sale_products_ds_preview",
-        detail_url="sale_product_detail_ds_preview")
-
-
-@login_required
-def sale_product_link_review_ds_preview(request):
-    return sale_product_link_review(
-        request, template_name="stock/sale_product_link_review_bp.html",
-        list_url="sale_products_ds_preview",
-        detail_url="sale_product_detail_ds_preview",
-        review_url="sale_product_link_review_ds_preview",
-        confirm_sage_url="sale_product_confirm_sage_ds_preview")
-
-
-@require_POST
-@login_required
-def sale_product_confirm_sage_ds_preview(request):
-    return sale_product_confirm_sage_matches(
-        request, redirect_url="sale_product_link_review_ds_preview")
-
-
 @require_POST
 @login_required
 def sale_product_delete(request, pk):
@@ -2474,7 +2417,7 @@ def sale_product_delete(request, pk):
 
 @login_required
 def sale_product_link_review(request,
-                             template_name="stock/sale_product_link_review.html",
+                             template_name="stock/sale_product_link_review_bp.html",
                              list_url="sale_products",
                              detail_url="sale_product_detail",
                              review_url="sale_product_link_review",

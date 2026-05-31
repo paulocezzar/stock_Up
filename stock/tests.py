@@ -6893,12 +6893,13 @@ class SaleProductsViewsTests(TestCase):
 
     def test_existing_ingredients_route_untouched(self):
         # The legacy /products/ route is the INGREDIENT catalogue —
-        # adding the Products SECTION must not break it.
+        # adding the Products SECTION must not break it: still 200, still the
+        # Ingredients page. (The shared BP sidebar now links /sale-products/ on
+        # every BP page, so the old "body never mentions /sale-products/"
+        # assertion no longer holds — the route-identity check is what matters.)
         r = self.client.get("/products/")
         self.assertEqual(r.status_code, 200)
-        # And it shouldn't accidentally include sale-product UI bits.
-        body = r.content.decode()
-        self.assertNotIn("/sale-products/", body)
+        self.assertIn("Ingredients", r.content.decode())
 
     # ---- link-review queue: confirmed items drop off ----
 
@@ -7141,15 +7142,15 @@ class SaleProductsViewsTests(TestCase):
         self.assertIn(">component<", body)
 
 
-class SaleProductsDsPreviewTests(TestCase):
-    """Sale Products list / detail / new-edit rebuilt on the design system (2a),
-    exercised via the temporary /sale-products-ds-preview/* routes. Confirms the
-    BP shell renders and the test-coupled hooks are preserved (#sp-tbl,
-    data-filter, data-search, the Linked/Unlinked stat tiles, no link-tag in the
-    list table, name="link_target_type" + both picker payloads + .rcp-search on
-    the form, the link-tag + resolve banner on detail). Real /sale-products/...
-    stays old-shell. The polymorphic link DOM behaviour is driven live; here we
-    assert the hooks + a create round-trip through the preview routes.
+class SaleProductsBpTests(TestCase):
+    """Sale Products list / detail / new-edit / link-review on the Business
+    Performance design system (the live /sale-products/ routes since cutover).
+    Confirms the BP shell renders and the test-coupled hooks are preserved
+    (#sp-tbl, data-filter, data-search, the Linked/Unlinked stat tiles, no
+    link-tag in the list table, name="link_target_type" + both picker payloads +
+    .rcp-search on the form, the link-tag + resolve banner on detail, the
+    .link-row queue + "N still to review" + confirm-drops-from-queue + bulk Sage
+    on link-review).
     """
 
     def setUp(self):
@@ -7175,7 +7176,7 @@ class SaleProductsDsPreviewTests(TestCase):
             department=self.dept)
 
     def test_list_preview_preserves_hooks(self):
-        r = self.client.get("/sale-products-ds-preview/")
+        r = self.client.get("/sale-products/")
         self.assertEqual(r.status_code, 200)
         body = r.content.decode()
         self.assertIn('<main class="ml-64 min-w-0">', body)
@@ -7193,29 +7194,29 @@ class SaleProductsDsPreviewTests(TestCase):
         tbl = re.search(r'<table id="sp-tbl">(.*?)</table>', body, re.DOTALL).group(1)
         self.assertNotIn("link-tag", tbl)
         # Rows + Add self-link into the preview namespace.
-        self.assertIn(f'href="/sale-products-ds-preview/{self.linked.pk}/"', body)
-        self.assertIn('href="/sale-products-ds-preview/new/"', body)
+        self.assertIn(f'href="/sale-products/{self.linked.pk}/"', body)
+        self.assertIn('href="/sale-products/new/"', body)
 
     def test_detail_preview_linked_shows_recipe_and_tag(self):
         body = self.client.get(
-            f"/sale-products-ds-preview/{self.linked.pk}/").content.decode()
+            f"/sale-products/{self.linked.pk}/").content.decode()
         self.assertIn('<main class="ml-64 min-w-0">', body)
         self.assertIn("link-tag", body)
         self.assertIn("matched by Sage No.", body)
         # Links out to the real recipe_detail route.
         self.assertIn(f'href="/recipes/{self.apple.pk}/"', body)
         # Edit self-links into the preview.
-        self.assertIn(f'href="/sale-products-ds-preview/{self.linked.pk}/edit/"', body)
+        self.assertIn(f'href="/sale-products/{self.linked.pk}/edit/"', body)
 
     def test_detail_preview_unlinked_shows_suggestions(self):
         body = self.client.get(
-            f"/sale-products-ds-preview/{self.unlinked.pk}/").content.decode()
+            f"/sale-products/{self.unlinked.pk}/").content.decode()
         self.assertIn("This product isn't linked yet", body)
         self.assertIn("Suggested by name similarity", body)
         self.assertIn("NPD-R655", body)
 
     def test_new_form_preview_preserves_pickers(self):
-        body = self.client.get("/sale-products-ds-preview/new/").content.decode()
+        body = self.client.get("/sale-products/new/").content.decode()
         self.assertIn('<main class="ml-64 min-w-0">', body)
         self.assertIn('name="link_target_type"', body)
         self.assertIn('id="recipe-picker-data"', body)
@@ -7226,20 +7227,20 @@ class SaleProductsDsPreviewTests(TestCase):
 
     def test_edit_form_preview_prefilled(self):
         body = self.client.get(
-            f"/sale-products-ds-preview/{self.linked.pk}/edit/").content.decode()
+            f"/sale-products/{self.linked.pk}/edit/").content.decode()
         self.assertIn('value="Apple Waste Sourdough (Loose)"', body)
         self.assertIn('name="link_target_type"', body)
         self.assertIn('id="product-picker-data"', body)
 
     def test_new_post_via_preview_creates_and_redirects_into_preview(self):
-        r = self.client.post("/sale-products-ds-preview/new/", {
+        r = self.client.post("/sale-products/new/", {
             "name": "Sourdough (Pack/2)", "price": "4.00",
             "link_target_type": "recipe", "recipe_id": str(self.apple.pk),
             "link_quantity": "2", "link_unit": SaleProduct.COUNT})
         self.assertEqual(r.status_code, 302)
         sp = SaleProduct.objects.get(name="Sourdough (Pack/2)")
         self.assertEqual(r.headers["Location"],
-                         f"/sale-products-ds-preview/{sp.pk}/")
+                         f"/sale-products/{sp.pk}/")
         self.assertEqual(sp.link_recipe_id, self.apple.pk)
         self.assertEqual(sp.link_source, SaleProduct.MANUAL)
         self.assertTrue(sp.is_manual_entry)
@@ -7247,7 +7248,7 @@ class SaleProductsDsPreviewTests(TestCase):
     # ---- link-review (2b) ----
     def test_link_review_preview_preserves_hooks(self):
         body = self.client.get(
-            "/sale-products-ds-preview/link-review/").content.decode()
+            "/sale-products/link-review/").content.decode()
         self.assertIn('<main class="ml-64 min-w-0">', body)
         # Only the unconfirmed product is in the queue (self.linked is Sage +
         # confirmed). Header copy preserved verbatim.
@@ -7258,7 +7259,7 @@ class SaleProductsDsPreviewTests(TestCase):
         self.assertIn('id="product-picker-data"', body)
         self.assertIn('class="rcp-search"', body)
         # The unresolved product's row links into the preview detail.
-        self.assertIn(f'href="/sale-products-ds-preview/{self.unlinked.pk}/"', body)
+        self.assertIn(f'href="/sale-products/{self.unlinked.pk}/"', body)
         # Suggestions surface the close-name recipe.
         self.assertIn("NPD-R655", body)
 
@@ -7267,10 +7268,10 @@ class SaleProductsDsPreviewTests(TestCase):
         self.client.post(
             f"/sale-products/{self.unlinked.pk}/link/",
             {"recipe_id": str(self.mince.pk),
-             "next": "/sale-products-ds-preview/link-review/"})
-        self.client.get("/sale-products-ds-preview/")  # consume the flash
+             "next": "/sale-products/link-review/"})
+        self.client.get("/sale-products/")  # consume the flash
         body = self.client.get(
-            "/sale-products-ds-preview/link-review/").content.decode()
+            "/sale-products/link-review/").content.decode()
         self.assertIn("0 products still to review", body)
         import re
         link_rows = re.findall(r'<div class="link-row">.*?</div>\s*</div>',
@@ -7284,13 +7285,13 @@ class SaleProductsDsPreviewTests(TestCase):
             name="Sage SKU", department=self.dept, recipe=self.apple,
             link_source=SaleProduct.SAGE, link_confirmed=False)
         body = self.client.get(
-            "/sale-products-ds-preview/link-review/").content.decode()
+            "/sale-products/link-review/").content.decode()
         self.assertIn("Confirm all 1 Sage match", body)
-        self.assertIn('action="/sale-products-ds-preview/confirm-sage/"', body)
-        r = self.client.post("/sale-products-ds-preview/confirm-sage/")
+        self.assertIn('action="/sale-products/confirm-sage/"', body)
+        r = self.client.post("/sale-products/confirm-sage/")
         self.assertEqual(r.status_code, 302)
         self.assertEqual(r.headers["Location"],
-                         "/sale-products-ds-preview/link-review/")
+                         "/sale-products/link-review/")
         sage.refresh_from_db()
         self.assertEqual(sage.link_source, SaleProduct.MANUAL)
         self.assertTrue(sage.link_confirmed)
@@ -7624,17 +7625,13 @@ class SaleProductPolymorphicLinkTests(TestCase):
         self.assertEqual(sp.link_unit, SaleProduct.COUNT)
 
     def test_section_nav_has_create_product_action(self):
-        # "Create product" lives in the section sub-nav alongside Link review.
+        # The create + link-review actions are reachable from the list. (The old
+        # per-section <nav> bar is gone — in the BP shell these are header
+        # buttons and the section itself is the sidebar "Products" entry.)
         body = self.client.get("/sale-products/").content.decode()
-        nav = body[body.index("<nav>"):body.index("</nav>")]
-        self.assertIn(">Create product<", nav)
-        self.assertIn(">Link review<", nav)
-        # Order: Products | Link review | Create product.
-        products_pos = nav.find(">Products<")
-        review_pos = nav.find(">Link review<")
-        create_pos = nav.find(">Create product<")
-        self.assertLess(products_pos, review_pos)
-        self.assertLess(review_pos, create_pos)
+        self.assertIn('href="/sale-products/new/"', body)
+        self.assertIn('href="/sale-products/link-review/"', body)
+        self.assertIn(">Products<", body)  # BP sidebar nav label
 
     def test_detail_page_renders_resolved_link(self):
         loose = SaleProduct.objects.create(
