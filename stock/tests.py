@@ -1645,6 +1645,57 @@ class SectionNavigationTests(TestCase):
         self.assertIn('href="/stock/"', body)
 
 
+class ProfileDsPreviewTests(TestCase):
+    # Temporary parallel route: the Profile page rebuilt on the design system,
+    # served at /profile-ds-preview/. Same context as the real /profile/, which
+    # stays old-shell until cutover. These guard the BP shell + the
+    # test-coupled invariants (username, dept name, logout action, the
+    # superuser-only admin link) on the preview namespace.
+    def setUp(self):
+        self.dept = Department.objects.create(name="Bakery")
+        U = get_user_model()
+        self.user = U.objects.create_user("alice", password="pw")
+        self.dept.members.add(self.user)
+        self.client = Client()
+        assert self.client.login(username="alice", password="pw")
+        self.client.get(f"/switch/{self.dept.pk}/")
+
+    def test_preview_renders_on_design_system_shell(self):
+        r = self.client.get("/profile-ds-preview/")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('<main class="ml-64 min-w-0">', r.content.decode())
+
+    def test_preview_requires_login(self):
+        c = Client()
+        r = c.get("/profile-ds-preview/")
+        self.assertEqual(r.status_code, 302)
+        self.assertIn("/login/", r.headers["Location"])
+
+    def test_preview_shows_username_departments_and_logout(self):
+        body = self.client.get("/profile-ds-preview/").content.decode()
+        self.assertIn("alice", body)
+        self.assertIn("Bakery", body)
+        self.assertIn('action="/logout/"', body)
+
+    def test_preview_departments_card_has_switch_link(self):
+        # A second department the user is in should expose a switch link back
+        # to /profile/ (the only UI for changing the active department).
+        other = Department.objects.create(name="Kitchen")
+        other.members.add(self.user)
+        body = self.client.get("/profile-ds-preview/").content.decode()
+        self.assertIn(f'href="/switch/{other.pk}/?next=/profile/"', body)
+        self.assertIn("current", body)
+
+    def test_preview_admin_link_only_for_superusers(self):
+        self.assertNotIn("/admin/", self.client.get("/profile-ds-preview/").content.decode())
+
+        U = get_user_model()
+        U.objects.create_superuser("boss", password="pw")
+        c = Client()
+        c.login(username="boss", password="pw")
+        self.assertIn('href="/admin/"', c.get("/profile-ds-preview/").content.decode())
+
+
 class PackSizeFilterTests(SimpleTestCase):
     def test_grams_promoted_to_kg_at_threshold(self):
         self.assertEqual(pack_size(25000, "g"), "25 kg")

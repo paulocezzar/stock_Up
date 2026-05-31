@@ -1,0 +1,81 @@
+{% extends "design_system/base.html" %}
+{% comment %}
+Profile — rebuilt on the shared Business Performance design system. Same
+context + behaviour as profile.html: three read-mostly cards (Account,
+Departments, Session). The Departments card is the only UI for changing the
+active department (switch links). The Session card holds the Log out POST and
+the superuser-only Django admin link (the BP header has no admin route, so this
+card is the only way in). current_dept comes from the global nav context
+processor — no per-view wiring needed.
+{% endcomment %}
+{% block title %}Profile · StockUp{% endblock %}
+
+{% block body %}
+<div class="mb-5">
+  <h1 class="font-display text-2xl font-semibold tracking-normal text-slate-950 dark:text-slate-100">Profile</h1>
+  <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">Your account, departments and session</p>
+</div>
+
+<div class="grid gap-5 lg:grid-cols-2">
+  {% comment %} Account {% endcomment %}
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+    <h3 class="mb-3 font-display text-base font-semibold text-slate-950 dark:text-slate-100">Account</h3>
+    <dl class="space-y-2.5 text-sm">
+      <div class="flex gap-3">
+        <dt class="w-24 shrink-0 text-slate-500 dark:text-slate-400">Username</dt>
+        <dd class="font-semibold text-slate-800 dark:text-slate-200">{{ user.username }}</dd>
+      </div>
+      {% if user.email %}
+      <div class="flex gap-3">
+        <dt class="w-24 shrink-0 text-slate-500 dark:text-slate-400">Email</dt>
+        <dd class="text-slate-700 dark:text-slate-300">{{ user.email }}</dd>
+      </div>
+      {% endif %}
+      <div class="flex gap-3">
+        <dt class="w-24 shrink-0 text-slate-500 dark:text-slate-400">Role</dt>
+        <dd class="text-slate-700 dark:text-slate-300">{% if user.is_superuser %}Superuser{% elif user.is_staff %}Staff{% else %}Member{% endif %}</dd>
+      </div>
+    </dl>
+  </div>
+
+  {% comment %} Departments {% endcomment %}
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+    <h3 class="mb-3 font-display text-base font-semibold text-slate-950 dark:text-slate-100">Departments</h3>
+    {% if departments_list %}
+      <ul class="divide-y divide-slate-100 text-sm dark:divide-slate-800">
+        {% for d in departments_list %}
+          <li class="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
+            <span class="flex items-center gap-2 font-medium text-slate-800 dark:text-slate-200">
+              {{ d.name }}
+              {% if current_dept and d.pk == current_dept.pk %}
+                <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300">current</span>
+              {% endif %}
+            </span>
+            {% if current_dept is None or d.pk != current_dept.pk %}
+              <a href="{% url 'switch_department' d.pk %}?next={% url 'profile' %}"
+                 class="inline-flex h-7 items-center rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 shadow-sm transition hover:border-slate-400 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-slate-100">switch to this</a>
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="text-sm text-slate-400 dark:text-slate-500">You haven't been added to a department yet.</p>
+    {% endif %}
+  </div>
+
+  {% comment %} Session {% endcomment %}
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+    <h3 class="mb-3 font-display text-base font-semibold text-slate-950 dark:text-slate-100">Session</h3>
+    <div class="flex flex-wrap items-center gap-2.5">
+      <form method="post" action="{% url 'logout' %}" class="inline">{% csrf_token %}
+        <button type="submit"
+                class="inline-flex h-9 items-center rounded-lg border border-slate-200 bg-white px-3.5 text-sm font-medium text-slate-700 shadow-sm transition hover:border-slate-400 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-slate-100">Log out</button>
+      </form>
+      {% if user.is_superuser %}
+        <a href="/admin/"
+           class="inline-flex h-9 items-center rounded-lg border border-slate-200 bg-white px-3.5 text-sm font-medium text-slate-700 shadow-sm transition hover:border-slate-400 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-slate-100">Django admin</a>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}
