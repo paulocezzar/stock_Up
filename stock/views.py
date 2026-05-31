@@ -2048,7 +2048,10 @@ def _recipe_suggestions(name, all_recipes, *, n=5, threshold=0.5):
 
 
 @login_required
-def sale_products(request):
+def sale_products(request, template_name="stock/sale_products.html",
+                  detail_url="sale_product_detail", edit_url="sale_product_edit",
+                  new_url="sale_product_new",
+                  review_url="sale_product_link_review"):
     """Sale products list — the default landing for the Products section."""
     dept = current_department(request)
     if dept is None:
@@ -2058,16 +2061,23 @@ def sale_products(request):
     n_unlinked = sum(1 for p in products if not p.recipe_id)
     n_unconfirmed = sum(1 for p in products
                         if p.recipe_id and not p.link_confirmed)
-    return render(request, "stock/sale_products.html", {
+    return render(request, template_name, {
         "products": products,
         "n_linked": n_linked,
         "n_unlinked": n_unlinked,
         "n_unconfirmed": n_unconfirmed,
+        "detail_url": detail_url,
+        "edit_url": edit_url,
+        "new_url": new_url,
+        "review_url": review_url,
     })
 
 
 @login_required
-def sale_product_detail(request, pk):
+def sale_product_detail(request, pk, template_name="stock/sale_product_detail.html",
+                        list_url="sale_products", detail_url="sale_product_detail",
+                        edit_url="sale_product_edit",
+                        review_url="sale_product_link_review"):
     product = get_object_or_404(SaleProduct, pk=pk)
     if product.department and not product.department.accessible_to(request.user):
         return HttpResponseForbidden("Not your department.")
@@ -2093,17 +2103,23 @@ def sale_product_detail(request, pk):
             # detail page still renders; the resolve banner shows the
             # error inline below.
             resolved = {"error": "cycle detected in link chain"}
-    return render(request, "stock/sale_product_detail.html", {
+    return render(request, template_name, {
         "product": product,
         "suggestions": suggestions,
         "resolved": resolved,
         "link_unit_label": dict(SaleProduct.LINK_UNIT_CHOICES).get(
             product.link_unit, product.link_unit),
+        "list_url": list_url,
+        "detail_url": detail_url,
+        "edit_url": edit_url,
+        "review_url": review_url,
     })
 
 
 def _sale_product_form_context(form, mode, product=None, error=None,
-                                recipes=None, dept=None):
+                                recipes=None, dept=None,
+                                list_url="sale_products",
+                                detail_url="sale_product_detail"):
     recipes = recipes if recipes is not None else []
     # The form template renders TWO search-as-you-type pickers — one
     # for recipes, one for other SaleProducts (so a Pack/6 can link to
@@ -2127,6 +2143,8 @@ def _sale_product_form_context(form, mode, product=None, error=None,
         "product_picker_payload": _product_picker_payload(
             products_qs, exclude_pk=exclude_pk),
         "link_unit_choices": SaleProduct.LINK_UNIT_CHOICES,
+        "list_url": list_url,
+        "detail_url": detail_url,
     }
 
 
@@ -2215,7 +2233,8 @@ def _parse_link_form(post):
 
 
 @login_required
-def sale_product_new(request):
+def sale_product_new(request, template_name="stock/sale_product_form.html",
+                     list_url="sale_products", detail_url="sale_product_detail"):
     """Create a sale product by hand.
 
     Hand-created rows are flagged ``is_manual_entry=True`` so the
@@ -2255,10 +2274,10 @@ def sale_product_new(request):
             if link_error:
                 error = link_error
         if error:
-            return render(request, "stock/sale_product_form.html",
+            return render(request, template_name,
                           _sale_product_form_context(
                               form, mode="new", error=error, recipes=recipes,
-                              dept=dept))
+                              dept=dept, list_url=list_url, detail_url=detail_url))
         has_target = link_recipe is not None or link_product is not None
         sp = SaleProduct.objects.create(
             name=form["name"],
@@ -2275,18 +2294,20 @@ def sale_product_new(request):
             is_manual_entry=True,
         )
         messages.success(request, f"Created sale product '{sp.name}'.")
-        return redirect("sale_product_detail", pk=sp.pk)
+        return redirect(detail_url, pk=sp.pk)
 
     form = {"name": "", "price": "", "sage_number": "", "pack_size": "",
             "link_target_type": "recipe", "recipe_id": "", "product_id": "",
             "link_quantity": "1", "link_unit": SaleProduct.COUNT}
-    return render(request, "stock/sale_product_form.html",
+    return render(request, template_name,
                   _sale_product_form_context(
-                      form, mode="new", recipes=recipes, dept=dept))
+                      form, mode="new", recipes=recipes, dept=dept,
+                      list_url=list_url, detail_url=detail_url))
 
 
 @login_required
-def sale_product_edit(request, pk):
+def sale_product_edit(request, pk, template_name="stock/sale_product_form.html",
+                      list_url="sale_products", detail_url="sale_product_detail"):
     """Edit a sale product including its quantified, polymorphic link.
 
     The link may target a Recipe OR another SaleProduct (Pack/6 → Loose)
@@ -2329,10 +2350,11 @@ def sale_product_edit(request, pk):
             elif link_product is not None and link_product.pk == product.pk:
                 error = "A product can't link to itself."
         if error:
-            return render(request, "stock/sale_product_form.html",
+            return render(request, template_name,
                           _sale_product_form_context(
                               form, mode="edit", product=product,
-                              error=error, recipes=recipes))
+                              error=error, recipes=recipes,
+                              list_url=list_url, detail_url=detail_url))
         has_target = link_recipe is not None or link_product is not None
         link_changed = (
             (product.link_recipe_id or None,
@@ -2356,7 +2378,7 @@ def sale_product_edit(request, pk):
             product.link_confirmed = has_target
         product.save()
         messages.success(request, f"Saved changes to '{product.name}'.")
-        return redirect("sale_product_detail", pk=product.pk)
+        return redirect(detail_url, pk=product.pk)
 
     current_target = "recipe"
     if product.link_product_id:
@@ -2375,9 +2397,50 @@ def sale_product_edit(request, pk):
                           if product.link_quantity is not None else "1"),
         "link_unit": product.link_unit or SaleProduct.COUNT,
     }
-    return render(request, "stock/sale_product_form.html",
+    return render(request, template_name,
                   _sale_product_form_context(
-                      form, mode="edit", product=product, recipes=recipes))
+                      form, mode="edit", product=product, recipes=recipes,
+                      list_url=list_url, detail_url=detail_url))
+
+
+# TEMPORARY design-system previews — Sale Products 2a (list + detail +
+# new/edit only; link-review is 2b). Each delegates to the real view with the
+# BP template + the preview namespace so the section self-links. Real
+# /sale-products/... stays old-shell. Remove on cutover.
+@login_required
+def sale_products_ds_preview(request):
+    return sale_products(
+        request, template_name="stock/sale_products_bp.html",
+        detail_url="sale_product_detail_ds_preview",
+        edit_url="sale_product_edit_ds_preview",
+        new_url="sale_product_new_ds_preview",
+        review_url="sale_product_link_review")
+
+
+@login_required
+def sale_product_detail_ds_preview(request, pk):
+    return sale_product_detail(
+        request, pk, template_name="stock/sale_product_detail_bp.html",
+        list_url="sale_products_ds_preview",
+        detail_url="sale_product_detail_ds_preview",
+        edit_url="sale_product_edit_ds_preview",
+        review_url="sale_product_link_review")
+
+
+@login_required
+def sale_product_new_ds_preview(request):
+    return sale_product_new(
+        request, template_name="stock/sale_product_form_bp.html",
+        list_url="sale_products_ds_preview",
+        detail_url="sale_product_detail_ds_preview")
+
+
+@login_required
+def sale_product_edit_ds_preview(request, pk):
+    return sale_product_edit(
+        request, pk, template_name="stock/sale_product_form_bp.html",
+        list_url="sale_products_ds_preview",
+        detail_url="sale_product_detail_ds_preview")
 
 
 @require_POST

@@ -7141,6 +7141,110 @@ class SaleProductsViewsTests(TestCase):
         self.assertIn(">component<", body)
 
 
+class SaleProductsDsPreviewTests(TestCase):
+    """Sale Products list / detail / new-edit rebuilt on the design system (2a),
+    exercised via the temporary /sale-products-ds-preview/* routes. Confirms the
+    BP shell renders and the test-coupled hooks are preserved (#sp-tbl,
+    data-filter, data-search, the Linked/Unlinked stat tiles, no link-tag in the
+    list table, name="link_target_type" + both picker payloads + .rcp-search on
+    the form, the link-tag + resolve banner on detail). Real /sale-products/...
+    stays old-shell. The polymorphic link DOM behaviour is driven live; here we
+    assert the hooks + a create round-trip through the preview routes.
+    """
+
+    def setUp(self):
+        U = get_user_model()
+        self.dept = Department.objects.create(name="Bakery")
+        self.user = U.objects.create_user("alice", password="pw")
+        self.dept.members.add(self.user)
+        self.client = Client()
+        assert self.client.login(username="alice", password="pw")
+        self.client.get(f"/switch/{self.dept.pk}/")
+        self.apple = Recipe.objects.create(
+            code="NPD-R800", name="Apple Waste Sourdough (Loose)",
+            department=self.dept)
+        self.mince = Recipe.objects.create(
+            code="NPD-R655", name="Crumble Topped Mince Pie",
+            department=self.dept)
+        self.linked = SaleProduct.objects.create(
+            name="Apple Waste Sourdough (Loose)", price=Decimal("2.20"),
+            sage_number="660130086", department=self.dept, recipe=self.apple,
+            link_source=SaleProduct.SAGE, link_confirmed=True)
+        self.unlinked = SaleProduct.objects.create(
+            name="Crumble Topped Mince Pies Retail (Pack/6)",
+            department=self.dept)
+
+    def test_list_preview_preserves_hooks(self):
+        r = self.client.get("/sale-products-ds-preview/")
+        self.assertEqual(r.status_code, 200)
+        body = r.content.decode()
+        self.assertIn('<main class="ml-64 min-w-0">', body)
+        self.assertIn('id="sp-tbl"', body)
+        self.assertIn('data-filter="sp-tbl"', body)
+        self.assertIn("data-search=", body)
+        # Stats block keeps the recipe-only linked semantics: 1 linked, 1 unlinked.
+        import re
+        m = re.search(r'class="stats">(.*?)</div>\s*<div class="filter"', body, re.DOTALL)
+        self.assertIsNotNone(m, "stats block missing")
+        stats = m.group(1)
+        self.assertIn("Linked to recipe", stats)
+        self.assertIn("Unlinked", stats)
+        # No per-row link column / link-tag leaks into the table.
+        tbl = re.search(r'<table id="sp-tbl">(.*?)</table>', body, re.DOTALL).group(1)
+        self.assertNotIn("link-tag", tbl)
+        # Rows + Add self-link into the preview namespace.
+        self.assertIn(f'href="/sale-products-ds-preview/{self.linked.pk}/"', body)
+        self.assertIn('href="/sale-products-ds-preview/new/"', body)
+
+    def test_detail_preview_linked_shows_recipe_and_tag(self):
+        body = self.client.get(
+            f"/sale-products-ds-preview/{self.linked.pk}/").content.decode()
+        self.assertIn('<main class="ml-64 min-w-0">', body)
+        self.assertIn("link-tag", body)
+        self.assertIn("matched by Sage No.", body)
+        # Links out to the real recipe_detail route.
+        self.assertIn(f'href="/recipes/{self.apple.pk}/"', body)
+        # Edit self-links into the preview.
+        self.assertIn(f'href="/sale-products-ds-preview/{self.linked.pk}/edit/"', body)
+
+    def test_detail_preview_unlinked_shows_suggestions(self):
+        body = self.client.get(
+            f"/sale-products-ds-preview/{self.unlinked.pk}/").content.decode()
+        self.assertIn("This product isn't linked yet", body)
+        self.assertIn("Suggested by name similarity", body)
+        self.assertIn("NPD-R655", body)
+
+    def test_new_form_preview_preserves_pickers(self):
+        body = self.client.get("/sale-products-ds-preview/new/").content.decode()
+        self.assertIn('<main class="ml-64 min-w-0">', body)
+        self.assertIn('name="link_target_type"', body)
+        self.assertIn('id="recipe-picker-data"', body)
+        self.assertIn('id="product-picker-data"', body)
+        self.assertIn('class="rcp-search"', body)
+        # The importer-skip note on the create form.
+        self.assertIn("importer never touches them", body)
+
+    def test_edit_form_preview_prefilled(self):
+        body = self.client.get(
+            f"/sale-products-ds-preview/{self.linked.pk}/edit/").content.decode()
+        self.assertIn('value="Apple Waste Sourdough (Loose)"', body)
+        self.assertIn('name="link_target_type"', body)
+        self.assertIn('id="product-picker-data"', body)
+
+    def test_new_post_via_preview_creates_and_redirects_into_preview(self):
+        r = self.client.post("/sale-products-ds-preview/new/", {
+            "name": "Sourdough (Pack/2)", "price": "4.00",
+            "link_target_type": "recipe", "recipe_id": str(self.apple.pk),
+            "link_quantity": "2", "link_unit": SaleProduct.COUNT})
+        self.assertEqual(r.status_code, 302)
+        sp = SaleProduct.objects.get(name="Sourdough (Pack/2)")
+        self.assertEqual(r.headers["Location"],
+                         f"/sale-products-ds-preview/{sp.pk}/")
+        self.assertEqual(sp.link_recipe_id, self.apple.pk)
+        self.assertEqual(sp.link_source, SaleProduct.MANUAL)
+        self.assertTrue(sp.is_manual_entry)
+
+
 class SaleProductPolymorphicLinkTests(TestCase):
     """The quantified, polymorphic link: Recipe OR another SaleProduct + qty/unit."""
 

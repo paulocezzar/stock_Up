@@ -1,0 +1,59 @@
+{% comment %}
+Shared <style> for the Sale Products design-system pages (list, detail, form).
+Rehomes the old-shell CSS tokens onto a `.rds` wrapper (BP light/dark) and
+provides a compat block for the old component classes (.card/.btn/.stat/.kv/
+.link-tag/.role-tag/.filter …) the BP shell doesn't define. Include once per
+page, then wrap the ported markup in <div class="rds">. The shared recipe
+picker (_recipe_picker_assets.html) is rendered INSIDE that wrapper so its
+var(--…)-based CSS resolves against these tokens unchanged.
+{% endcomment %}
+<style>
+  .rds{--bg:#f8fafc;--panel:#ffffff;--panel2:#f8fafc;--line:#e2e8f0;--ink:#0f172a;
+    --muted:#64748b;--amber:#b45309;--red:#e11d48;--green:#059669;--low-bg:#fff1f2;
+    --disp:"Space Grotesk",system-ui,sans-serif;--mono:"DM Mono",ui-monospace,monospace}
+  .dark .rds{--bg:#020617;--panel:#0f172a;--panel2:#020617;--line:#1e293b;--ink:#f1f5f9;
+    --muted:#94a3b8;--amber:#fbbf24;--red:#fb7185;--green:#34d399;--low-bg:rgba(244,63,94,.10)}
+  .rds{color:var(--ink);font-size:14px}
+  .rds a{color:var(--amber);text-decoration:none}
+  .rds .muted{color:var(--muted)}
+  .rds h2{font-family:var(--disp);font-weight:600;color:var(--ink);margin:0 0 14px}
+  .rds code{font-family:var(--mono);color:var(--amber)}
+  .rds table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:0 0 16px}
+  .rds th,.rds td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--line)}
+  .rds tbody tr:last-child td{border-bottom:0}
+  .rds th{font-size:11px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);font-weight:600}
+  .rds td.num,.rds th.num{text-align:right;font-variant-numeric:tabular-nums}
+  .rds input,.rds select,.rds textarea{background:var(--panel);border:1px solid var(--line);color:var(--ink);font-family:inherit;padding:8px 10px;border-radius:8px}
+  .rds input:focus,.rds select:focus,.rds textarea:focus{outline:none;border-color:var(--amber)}
+  .rds .btn{display:inline-block;background:var(--amber);color:#fff;padding:8px 16px;border:none;border-radius:8px;cursor:pointer;font-family:var(--disp);font-weight:600;font-size:12px}
+  .rds .btn.ghost{background:transparent;color:var(--amber);border:1px solid var(--amber)}
+  .rds .btn:disabled{opacity:.5;cursor:not-allowed}
+  .rds .card{background:var(--panel);border:1px solid var(--line);padding:18px;border-radius:12px;margin:0 0 16px}
+  .rds .card h3{margin:0 0 14px;font-family:var(--disp);font-size:13px;color:var(--ink);font-weight:600}
+  .rds .row{display:flex;gap:16px;flex-wrap:wrap}
+  .rds .field{display:flex;flex-direction:column;gap:6px}
+  .rds .field label{font-family:var(--disp);font-size:11px;text-transform:uppercase;letter-spacing:1px;color:var(--muted)}
+  .rds .stats{display:flex;gap:12px;flex-wrap:wrap;margin:0 0 16px}
+  .rds .stat{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 16px;min-width:120px}
+  .rds .stat .k{font-size:11px;text-transform:uppercase;letter-spacing:1px;color:var(--muted)}
+  .rds .stat .v{font-family:var(--disp);font-size:22px;font-weight:600;color:var(--ink);margin-top:2px}
+  .rds .stat.warn{border-color:var(--red)}
+  .rds .stat.warn .v{color:var(--red)}
+  .rds .filter{display:flex;gap:10px;align-items:center;margin-bottom:14px}
+  .rds .filter input{width:280px;max-width:100%}
+  .rds .count-out{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:1px}
+  .rds .msg.error{background:rgba(244,63,94,.10);border:1px solid var(--red);color:var(--red);padding:10px 14px;border-radius:8px}
+  .rds .kv{display:grid;grid-template-columns:max-content 1fr;column-gap:14px;row-gap:6px;margin:0}
+  .rds .kv dt{font-size:11px;text-transform:uppercase;letter-spacing:1px;color:var(--muted)}
+  .rds .kv dd{margin:0}
+  .rds .link-tag{font-family:var(--disp);font-size:10px;letter-spacing:1px;text-transform:uppercase;
+    padding:3px 8px;border:1px solid;border-radius:999px;display:inline-block;margin-left:8px;vertical-align:middle}
+  .rds .link-tag.sage{color:var(--green);border-color:var(--green)}
+  .rds .link-tag.name{color:var(--amber);border-color:var(--amber)}
+  .rds .link-tag.manual{color:var(--amber);border-color:var(--amber);border-style:dashed}
+  .rds .link-tag.none{color:var(--red);border-color:var(--red)}
+  .rds .role-tag{font-family:var(--disp);font-size:9px;letter-spacing:.5px;text-transform:uppercase;
+    padding:1px 6px;border:1px solid;border-radius:999px;display:inline-block;margin-left:4px;vertical-align:middle}
+  .rds .role-tag.sold{color:var(--amber);border-color:var(--amber)}
+  .rds .role-tag.component{color:var(--muted);border-color:var(--muted)}
+</style>

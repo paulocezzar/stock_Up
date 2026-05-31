@@ -1,0 +1,71 @@
+{% extends "design_system/base.html" %}
+{% comment %}
+Sale Products list on the Business Performance design system (2a, preview).
+The test-coupled hooks are preserved verbatim from sale_products.html:
+#sp-tbl, data-filter="sp-tbl", data-search rows, the .stats block with the
+"Linked to recipe" / "Unlinked" tiles + counts, and NO per-row link column /
+link-tag. The recipe-only "linked" semantics are unchanged — n_linked /
+n_unlinked are computed in the view (a product linked only to another product
+still counts as unlinked). Old-shell CSS tokens are rehomed onto a `.rds`
+wrapper via _sale_product_bp_styles.html. Row + Add/Edit links route through
+new_url/detail_url/edit_url so the preview self-links; Link review + delete
+point at the real routes (link-review is 2b; delete stays a JS-confirm POST).
+{% endcomment %}
+{% block title %}Products · StockUp{% endblock %}
+
+{% block body %}
+{% include "stock/_sale_product_bp_styles.html" %}
+
+<div class="mb-5 flex items-start justify-between gap-4">
+  <div>
+    <h1 class="font-display text-2xl font-semibold tracking-normal text-slate-950 dark:text-slate-100">Products</h1>
+    <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">{{ products|length }} in this department · the SKUs the bakery sells, each linked to a recipe</p>
+  </div>
+  <div class="flex shrink-0 items-center gap-2">
+    <a href="{% url new_url %}" class="inline-flex h-9 items-center rounded-lg bg-amber-600 px-3.5 text-sm font-semibold text-white shadow-sm transition hover:bg-amber-700">+ Add product</a>
+    <a href="{% url review_url %}" class="inline-flex h-9 items-center rounded-lg border border-slate-200 bg-white px-3.5 text-sm font-medium text-slate-700 shadow-sm transition hover:border-slate-300 hover:text-slate-950 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-slate-700 dark:hover:text-white">Link review{% if n_unlinked %} ({{ n_unlinked }} unlinked){% endif %}</a>
+  </div>
+</div>
+
+<div class="rds">
+<div class="stats">
+  <div class="stat"><div class="k">Total</div><div class="v">{{ products|length }}</div></div>
+  <div class="stat"><div class="k">Linked to recipe</div><div class="v">{{ n_linked }}</div></div>
+  {% if n_unlinked %}<div class="stat warn"><div class="k">Unlinked</div><div class="v">{{ n_unlinked }}</div></div>{% endif %}
+  {% if n_unconfirmed %}<div class="stat warn"><div class="k">Needs confirming</div><div class="v">{{ n_unconfirmed }}</div></div>{% endif %}
+</div>
+
+<div class="filter">
+  <input type="search" placeholder="filter by name or Sage no.…" data-filter="sp-tbl" autocomplete="off">
+  <span class="count-out"></span>
+</div>
+
+<table id="sp-tbl">
+  <thead><tr>
+    <th>Name</th><th class="num">Price</th><th>Pack</th><th>Sage No.</th>
+    <th></th><th></th>
+  </tr></thead>
+  <tbody>
+  {% for p in products %}
+    <tr data-search="{{ p.name|lower }} {{ p.sage_number|lower }}">
+      <td>
+        <a href="{% url detail_url p.pk %}">{{ p.name }}</a>
+        {% if p.is_manual_entry %}<span class="muted" title="Hand-created — importer leaves it alone">·M</span>{% endif %}
+      </td>
+      <td class="num">{% if p.price is not None %}£{{ p.price }}{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td>{{ p.pack_size|default:"—" }}</td>
+      <td>{{ p.sage_number|default:"—" }}</td>
+      <td><a href="{% url edit_url p.pk %}">edit →</a></td>
+      <td><form method="post" action="{% url 'sale_product_delete' p.pk %}" style="display:inline" onsubmit="return confirm('Delete {{ p.name|escapejs }}?')">{% csrf_token %}<button class="btn ghost" style="padding:4px 10px">delete</button></form></td>
+    </tr>
+  {% empty %}
+    <tr><td colspan="6" class="muted">No sale products yet — run <code>import_sale_products</code> or click "+ Add product".</td></tr>
+  {% endfor %}
+</tbody>
+</table>
+
+<p class="muted" style="font-size:12px;margin:14px 0 0">
+  Products are the SKUs the bakery sells. Each one's linked recipe (and quantified link target — pack, weight, or another product) shows on its detail page. Many products may share one recipe (Internal vs Retail, Loose vs Pack/N). The product name is taken verbatim from the order sheet and never overwritten by the recipe name.
+</p>
+</div>
+{% endblock %}
