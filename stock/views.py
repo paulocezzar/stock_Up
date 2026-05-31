@@ -15,6 +15,7 @@ from .recipe_import import (
     save_recipes, summarize_parse, summarize_parse_bulk,
     serialize_parsed, deserialize_parsed, RecipeParseError,
 )
+from . import production
 
 
 def _carry_over_value(dept, product_id, exclude_stocktake_id=None):
@@ -2889,6 +2890,38 @@ def orders_home(request):
         "grid": grid,
         "customer_links": customer_links,
         "filtered_day": filtered_day,
+    })
+
+
+@login_required
+def production_ds_preview(request):
+    # Temporary preview route for the Production page (by-SKU order
+    # consolidation, summed across ALL customers incl. internal). Real
+    # /production/ route + sidebar entry land at cutover. Thin layer over
+    # stock.production — the view only resolves the window + anchor.
+    dept = current_department(request)
+    if dept is None:
+        return render(request, "stock/no_department.html")
+    window = (request.GET.get("window") or "daily").strip().lower()
+    if window not in production.WINDOWS:
+        window = "daily"
+    anchor = _parse_order_date(request.GET.get("date"))
+    start, end, label = production.window_range(window, anchor)
+    rows = production.by_sku_totals(dept, start, end)
+    total_qty = sum((r["qty"] for r in rows), Decimal("0"))
+    return render(request, "stock/production_bp.html", {
+        "window": window,
+        "window_options": [
+            {"key": k, "label": production.WINDOW_LABELS[k]}
+            for k in production.WINDOWS
+        ],
+        "anchor": anchor,
+        "start": start,
+        "end": end,
+        "range_label": label,
+        "rows": rows,
+        "total_qty": total_qty,
+        "n_products": len(rows),
     })
 
 

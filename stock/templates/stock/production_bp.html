@@ -1,0 +1,64 @@
+{% extends "design_system/base.html" %}
+{% comment %}
+Production — by-SKU consolidation of orders, summed across ALL customers
+(internal included), for a Daily / Weekly / Monthly / Yearly window. Rebuilt on
+the shared Business Performance design system. v1: clean by-SKU sums only — no
+family TOTAL rows, pack multipliers, buffers, or kg conversion. The window
+toggle + anchor-date picker are server-side (GET links / query params), same
+pattern as the other tab-based pages. Aggregation lives in stock.production.
+{% endcomment %}
+{% block title %}Production · StockUp{% endblock %}
+
+{% block body %}
+<div class="mb-5">
+  <h1 class="font-display text-2xl font-semibold tracking-normal text-slate-950 dark:text-slate-100">Production</h1>
+  <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">Order quantities consolidated by product, across all customers · {{ range_label }}</p>
+</div>
+
+{% comment %} Window toggle — server-side links, anchor date preserved {% endcomment %}
+<div data-testid="window-tabs" class="mb-5 flex items-center gap-1 border-b border-slate-200 dark:border-slate-800">
+  {% for opt in window_options %}
+    <a href="?window={{ opt.key }}&date={{ anchor|date:'Y-m-d' }}"
+       class="-mb-px border-b-2 px-3 py-2 text-sm font-medium transition {% if window == opt.key %}border-slate-900 text-slate-950 dark:border-slate-100 dark:text-slate-100{% else %}border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200{% endif %}">{{ opt.label }}</a>
+  {% endfor %}
+</div>
+
+{% comment %} Anchor-date picker — one date drives every window (it snaps) {% endcomment %}
+<div class="mb-5 flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+  <form method="get" class="flex flex-wrap items-center gap-2">
+    <input type="hidden" name="window" value="{{ window }}">
+    <label class="text-xs font-medium text-slate-500 dark:text-slate-400">Anchor date</label>
+    <input type="date" name="date" value="{{ anchor|date:'Y-m-d' }}"
+           class="h-9 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 shadow-sm outline-none focus:border-slate-400 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+    <button type="submit"
+            class="inline-flex h-9 items-center rounded-md border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 shadow-sm transition hover:border-slate-300 hover:text-slate-950 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-slate-700 dark:hover:text-white">Go</button>
+  </form>
+  <span class="ml-auto text-xs font-medium text-slate-500 dark:text-slate-400">
+    {{ n_products }} product{{ n_products|pluralize }} · {{ total_qty|floatformat:"-3" }} total
+  </span>
+</div>
+
+{% comment %} Consolidated by-SKU table {% endcomment %}
+<div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+  {% if rows %}
+    <table data-testid="production-table" class="w-full text-sm">
+      <thead>
+        <tr class="border-b border-slate-200 text-left text-xs font-semibold text-slate-500 dark:border-slate-800 dark:text-slate-400">
+          <th class="py-2.5 pr-2">Product</th>
+          <th class="py-2.5 pl-2 text-right">Quantity</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in rows %}
+          <tr class="border-b border-slate-100 transition-colors last:border-0 hover:bg-slate-50/80 dark:border-slate-800 dark:hover:bg-slate-800/50">
+            <td class="py-2.5 pr-2 font-medium text-slate-800 dark:text-slate-200">{{ r.product }}</td>
+            <td class="py-2.5 pl-2 text-right tabular text-slate-700 dark:text-slate-300">{{ r.qty|floatformat:"-3" }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <div class="text-sm text-slate-400 dark:text-slate-500">No orders for this {{ window }} window ({{ range_label }}).</div>
+  {% endif %}
+</div>
+{% endblock %}

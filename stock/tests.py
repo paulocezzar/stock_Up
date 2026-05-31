@@ -10,6 +10,7 @@ from django.utils import timezone
 from .models import Department, Supplier, Product, SupplierPrice, Stocktake, StockLine, Delivery, Batch, Adjustment, IngredientAllergen, Recipe, RecipeLine, RecipeCycleError, RecipePackaging, Customer, SuppressedRecipe, SaleProduct, Order, OrderLine
 from .ai_extract import parse_lines_json, auto_match
 from .templatetags.pack_format import pack_size
+from . import production, financials
 
 
 class StockLineValueTests(TestCase):
@@ -12047,3 +12048,135 @@ class BusinessPerformanceEndpointTests(TestCase):
              Decimal("500"), Decimal("300")],
         )
         self.assertEqual(Decimal(str(bun["total_qty"])), Decimal("1700"))
+
+
+class ProductionAggregationTests(TestCase):
+    """Production page: by-SKU consolidation summed across all customers.
+
+    The two deliberate divergences from the revenue (financials) aggregations
+    are pinned here: internal customers are INCLUDED, and there is no top-N cap.
+    Quantity is grouped by ``product_name`` over an ``order_date`` window,
+    scoped to one department.
+    """
+
+    # 2026-05-18 is the Monday the workbook snapshot is keyed on, so the
+    # weekly window for this anchor is Mon 18 — Sun 24 May 2026.
+    MON = datetime.date(2026, 5, 18)
+    TUE = datetime.date(2026, 5, 19)
+    SUN = datetime.date(2026, 5, 24)
+
+    def setUp(self):
+        U = get_user_model()
+        self.dept = Department.objects.create(name="Bakery")
+        self.other_dept = Department.objects.create(name="Butchery")
+        self.user = U.objects.create_user("alice", password="pw")
+        self.dept.members.add(self.user)
+        self.client = Client()
+        assert self.client.login(username="alice", password="pw")
+        self.client.get(f"/switch/{self.dept.pk}/")
+        self.cust_a = Customer.objects.create(name="Garden Cafe", department=self.dept)
+        self.cust_b = Customer.objects.create(name="Farmshop", department=self.dept)
+        self.internal = Customer.objects.create(
+            name="Bakery Internal Use", department=self.dept, is_internal=True)
+        self.cross = Customer.objects.create(
+            name="Butchery Counter", department=self.other_dept)
+
+    def _line(self, customer, d, name, qty, dept=None):
+        order = Order.objects.create(
+            customer=customer, department=dept or self.dept, order_date=d)
+        OrderLine.objects.create(
+            order=order, product_name=name, qty_ordered=Decimal(str(qty)))
+
+    def _qty(self, rows, name):
+        for r in rows:
+            if r["product"] == name:
+                return r["qty"]
+        return None
+
+    def test_by_sku_sum_across_customers(self):
+        # Two customers ordering the same SKU on the same day → one summed row.
+        self._line(self.cust_a, self.MON, "Croissant (Loose)", 100)
+        self._line(self.cust_b, self.MON, "Croissant (Loose)", 86)
+        rows = production.by_sku_totals(self.dept, self.MON, self.MON)
+        self.assertEqual(self._qty(rows, "Croissant (Loose)"), Decimal("186"))
+
+    def test_internal_customer_is_included(self):
+        # Revenue views exclude is_internal; production must include it.
+        self._line(self.cust_a, self.MON, "Croissant (Loose)", 186)
+        self._line(self.internal, self.MON, "Croissant (Loose)", 14)
+        rows = production.by_sku_totals(self.dept, self.MON, self.MON)
+        self.assertEqual(self._qty(rows, "Croissant (Loose)"), Decimal("200"))
+        # Cross-check the divergence: the revenue matrix drops the internal 14.
+        matrix = financials.week_product_day_matrix(self.dept, self.MON)
+        rev = next((m for m in matrix if m["product"] == "Croissant (Loose)"), None)
+        self.assertIsNotNone(rev)
+        self.assertEqual(rev["total_qty"], Decimal("186"))
+
+    def test_department_scoped(self):
+        self._line(self.cust_a, self.MON, "Croissant (Loose)", 50)
+        self._line(self.cross, self.MON, "Croissant (Loose)", 999, dept=self.other_dept)
+        rows = production.by_sku_totals(self.dept, self.MON, self.MON)
+        self.assertEqual(self._qty(rows, "Croissant (Loose)"), Decimal("50"))
+
+    def test_ordered_by_quantity_descending(self):
+        self._line(self.cust_a, self.MON, "Small", 5)
+        self._line(self.cust_a, self.MON, "Big", 500)
+        self._line(self.cust_a, self.MON, "Mid", 50)
+        rows = production.by_sku_totals(self.dept, self.MON, self.MON)
+        self.assertEqual([r["product"] for r in rows], ["Big", "Mid", "Small"])
+
+    def test_daily_window_excludes_other_days(self):
+        self._line(self.cust_a, self.MON, "Croissant (Loose)", 100)
+        self._line(self.cust_a, self.TUE, "Croissant (Loose)", 50)
+        daily = production.by_sku_totals(self.dept, self.MON, self.MON)
+        self.assertEqual(self._qty(daily, "Croissant (Loose)"), Decimal("100"))
+
+    def test_weekly_window_sums_the_week(self):
+        self._line(self.cust_a, self.MON, "Croissant (Loose)", 100)
+        self._line(self.cust_a, self.TUE, "Croissant (Loose)", 50)
+        self._line(self.cust_a, self.SUN, "Croissant (Loose)", 30)
+        start, end, _ = production.window_range("weekly", self.MON)
+        weekly = production.by_sku_totals(self.dept, start, end)
+        self.assertEqual(self._qty(weekly, "Croissant (Loose)"), Decimal("180"))
+
+    def test_window_range_boundaries(self):
+        anchor = datetime.date(2026, 5, 20)  # a Wednesday inside w/c 18 May
+        self.assertEqual(production.window_range("daily", anchor)[:2],
+                         (anchor, anchor))
+        self.assertEqual(production.window_range("weekly", anchor)[:2],
+                         (datetime.date(2026, 5, 18), datetime.date(2026, 5, 24)))
+        self.assertEqual(production.window_range("monthly", anchor)[:2],
+                         (datetime.date(2026, 5, 1), datetime.date(2026, 5, 31)))
+        self.assertEqual(production.window_range("yearly", anchor)[:2],
+                         (datetime.date(2026, 1, 1), datetime.date(2026, 12, 31)))
+        # Unknown window falls back to daily.
+        self.assertEqual(production.window_range("bogus", anchor)[:2],
+                         (anchor, anchor))
+
+    def test_monthly_window_excludes_adjacent_months(self):
+        self._line(self.cust_a, datetime.date(2026, 5, 31), "Croissant (Loose)", 10)
+        self._line(self.cust_a, datetime.date(2026, 6, 1), "Croissant (Loose)", 99)
+        start, end, _ = production.window_range("monthly", self.MON)
+        rows = production.by_sku_totals(self.dept, start, end)
+        self.assertEqual(self._qty(rows, "Croissant (Loose)"), Decimal("10"))
+
+    def test_yearly_window_excludes_adjacent_years(self):
+        self._line(self.cust_a, datetime.date(2026, 12, 31), "Croissant (Loose)", 7)
+        self._line(self.cust_a, datetime.date(2027, 1, 1), "Croissant (Loose)", 88)
+        start, end, _ = production.window_range("yearly", self.MON)
+        rows = production.by_sku_totals(self.dept, start, end)
+        self.assertEqual(self._qty(rows, "Croissant (Loose)"), Decimal("7"))
+
+    def test_preview_route_requires_login(self):
+        c = Client()
+        r = c.get("/production-ds-preview/")
+        self.assertEqual(r.status_code, 302)
+        self.assertIn("/login/", r.headers["Location"])
+
+    def test_preview_route_renders_on_bp_shell(self):
+        self._line(self.cust_a, datetime.date.today(), "Croissant (Loose)", 42)
+        r = self.client.get("/production-ds-preview/")
+        self.assertEqual(r.status_code, 200)
+        body = r.content.decode()
+        self.assertIn('<main class="ml-64 min-w-0">', body)
+        self.assertIn("Croissant (Loose)", body)
