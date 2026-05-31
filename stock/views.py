@@ -2443,6 +2443,23 @@ def sale_product_edit_ds_preview(request, pk):
         detail_url="sale_product_detail_ds_preview")
 
 
+@login_required
+def sale_product_link_review_ds_preview(request):
+    return sale_product_link_review(
+        request, template_name="stock/sale_product_link_review_bp.html",
+        list_url="sale_products_ds_preview",
+        detail_url="sale_product_detail_ds_preview",
+        review_url="sale_product_link_review_ds_preview",
+        confirm_sage_url="sale_product_confirm_sage_ds_preview")
+
+
+@require_POST
+@login_required
+def sale_product_confirm_sage_ds_preview(request):
+    return sale_product_confirm_sage_matches(
+        request, redirect_url="sale_product_link_review_ds_preview")
+
+
 @require_POST
 @login_required
 def sale_product_delete(request, pk):
@@ -2456,7 +2473,12 @@ def sale_product_delete(request, pk):
 
 
 @login_required
-def sale_product_link_review(request):
+def sale_product_link_review(request,
+                             template_name="stock/sale_product_link_review.html",
+                             list_url="sale_products",
+                             detail_url="sale_product_detail",
+                             review_url="sale_product_link_review",
+                             confirm_sage_url="sale_product_confirm_sage"):
     """Review queue: only UNRESOLVED sale products.
 
     A product is unresolved iff it has no recipe yet OR its current
@@ -2496,7 +2518,7 @@ def sale_product_link_review(request):
         if p.link_source == SaleProduct.SAGE:
             n_sage_unconfirmed += 1
 
-    return render(request, "stock/sale_product_link_review.html", {
+    return render(request, template_name, {
         "unresolved": unresolved,
         "n_unresolved": len(unresolved),
         "n_sage_unconfirmed": n_sage_unconfirmed,
@@ -2509,6 +2531,10 @@ def sale_product_link_review(request):
         "product_picker_payload": _product_picker_payload(
             SaleProduct.objects.filter(department=dept)),
         "link_unit_choices": SaleProduct.LINK_UNIT_CHOICES,
+        "list_url": list_url,
+        "detail_url": detail_url,
+        "review_url": review_url,
+        "confirm_sage_url": confirm_sage_url,
     })
 
 
@@ -2567,7 +2593,7 @@ def sale_product_link_set(request, pk):
 
 @require_POST
 @login_required
-def sale_product_confirm_sage_matches(request):
+def sale_product_confirm_sage_matches(request, redirect_url="sale_product_link_review"):
     """Bulk-confirm every Sage-source link in one click.
 
     For every SaleProduct currently auto-linked via Sage No., flip
@@ -2586,7 +2612,7 @@ def sale_product_confirm_sage_matches(request):
         request,
         f"Confirmed {n} Sage-matched link(s). Future re-imports will "
         "leave them alone.")
-    return redirect("sale_product_link_review")
+    return redirect(redirect_url)
 
 
 # ---- orders (chunk 1: model + manual CRUD, no import yet) ----

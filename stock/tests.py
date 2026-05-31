@@ -7244,6 +7244,57 @@ class SaleProductsDsPreviewTests(TestCase):
         self.assertEqual(sp.link_source, SaleProduct.MANUAL)
         self.assertTrue(sp.is_manual_entry)
 
+    # ---- link-review (2b) ----
+    def test_link_review_preview_preserves_hooks(self):
+        body = self.client.get(
+            "/sale-products-ds-preview/link-review/").content.decode()
+        self.assertIn('<main class="ml-64 min-w-0">', body)
+        # Only the unconfirmed product is in the queue (self.linked is Sage +
+        # confirmed). Header copy preserved verbatim.
+        self.assertIn("1 product still to review", body)
+        self.assertIn('class="link-row"', body)
+        self.assertIn('name="link_target_type"', body)
+        self.assertIn('id="recipe-picker-data"', body)
+        self.assertIn('id="product-picker-data"', body)
+        self.assertIn('class="rcp-search"', body)
+        # The unresolved product's row links into the preview detail.
+        self.assertIn(f'href="/sale-products-ds-preview/{self.unlinked.pk}/"', body)
+        # Suggestions surface the close-name recipe.
+        self.assertIn("NPD-R655", body)
+
+    def test_link_review_preview_confirm_drops_row_from_queue(self):
+        # Confirm a link for the only unresolved row → queue empties.
+        self.client.post(
+            f"/sale-products/{self.unlinked.pk}/link/",
+            {"recipe_id": str(self.mince.pk),
+             "next": "/sale-products-ds-preview/link-review/"})
+        self.client.get("/sale-products-ds-preview/")  # consume the flash
+        body = self.client.get(
+            "/sale-products-ds-preview/link-review/").content.decode()
+        self.assertIn("0 products still to review", body)
+        import re
+        link_rows = re.findall(r'<div class="link-row">.*?</div>\s*</div>',
+                               body, re.DOTALL)
+        self.assertNotIn(self.unlinked.name, "\n".join(link_rows))
+
+    def test_link_review_preview_bulk_sage_confirm(self):
+        # An unconfirmed Sage product surfaces the bulk action; confirming it
+        # via the preview wrapper flips it to manual and lands back on preview.
+        sage = SaleProduct.objects.create(
+            name="Sage SKU", department=self.dept, recipe=self.apple,
+            link_source=SaleProduct.SAGE, link_confirmed=False)
+        body = self.client.get(
+            "/sale-products-ds-preview/link-review/").content.decode()
+        self.assertIn("Confirm all 1 Sage match", body)
+        self.assertIn('action="/sale-products-ds-preview/confirm-sage/"', body)
+        r = self.client.post("/sale-products-ds-preview/confirm-sage/")
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(r.headers["Location"],
+                         "/sale-products-ds-preview/link-review/")
+        sage.refresh_from_db()
+        self.assertEqual(sage.link_source, SaleProduct.MANUAL)
+        self.assertTrue(sage.link_confirmed)
+
 
 class SaleProductPolymorphicLinkTests(TestCase):
     """The quantified, polymorphic link: Recipe OR another SaleProduct + qty/unit."""
