@@ -138,23 +138,34 @@ export default function Sidebar() {
             />
           </button>
         </div>
-        <a
-          href="/logout/"
-          className="flex items-center gap-3 rounded-lg px-3 py-2 transition hover:bg-slate-100 dark:hover:bg-slate-900"
-        >
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber-100 font-display text-sm font-bold text-amber-800 dark:bg-amber-400/15 dark:text-amber-200">
-            B
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="truncate font-display text-sm leading-tight text-slate-950 dark:text-slate-100">
-              Bakery account
+        {/* Account label links to Profile; the arrow signs out. Two distinct
+            sibling hit targets — not nested, so neither swallows the other. */}
+        <div className="flex items-center gap-1">
+          <a
+            href="/profile/"
+            className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-3 py-2 transition hover:bg-slate-100 dark:hover:bg-slate-900"
+          >
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber-100 font-display text-sm font-bold text-amber-800 dark:bg-amber-400/15 dark:text-amber-200">
+              B
             </div>
-            <div className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
-              Sign out
+            <div className="min-w-0 flex-1">
+              <div className="truncate font-display text-sm leading-tight text-slate-950 dark:text-slate-100">
+                Bakery account
+              </div>
+              <div className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+                View profile
+              </div>
             </div>
-          </div>
-          <LogOut size={14} strokeWidth={1.75} className="shrink-0 text-slate-400" />
-        </a>
+          </a>
+          <a
+            href="/logout/"
+            title="Sign out"
+            aria-label="Sign out"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-900 dark:hover:text-slate-300"
+          >
+            <LogOut size={16} strokeWidth={1.75} />
+          </a>
+        </div>
       </div>
     </aside>
   );

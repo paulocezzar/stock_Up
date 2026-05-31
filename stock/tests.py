@@ -1544,9 +1544,6 @@ class SectionNavigationTests(TestCase):
         r = c.get("/profile/")
         self.assertIn("/admin/", r.content.decode())
 
-    def _nav(self, body):
-        nav = body[body.index("<nav>"):body.index("</nav>")]
-        return nav, [m.group(1) for m in re.finditer(r">([A-Za-z]+)<", nav)]
 
     def test_home_renders_on_the_design_system_rail(self):
         # /home/ now renders the shared BP shell; the old top section-picker
@@ -1596,12 +1593,16 @@ class SectionNavigationTests(TestCase):
             "Products should mark its own rail link active on the BP shell",
         )
 
-    def test_profile_navbar_has_home_and_profile(self):
-        r = self.client.get("/profile/")
-        nav, labels = self._nav(r.content.decode())
-        self.assertEqual(nav.count("<a "), 2)
-        self.assertIn("Home", labels)
-        self.assertIn("Profile", labels)
+    def test_profile_reachable_from_bp_sidebar(self):
+        # Retarget of the old test_profile_navbar_has_home_and_profile: the BP
+        # cutover dropped the bare <nav> (Home/Profile pair). The design-system
+        # rail preserves the same intent — Profile is reachable from nav — via
+        # the logo linking Home and the footer "Bakery account" block linking
+        # Profile. (Sign-out stays a separate /logout/ control.)
+        body = self.client.get("/profile/").content.decode()
+        self.assertIn('href="/home/"', body)
+        self.assertIn('href="/profile/"', body)
+        self.assertIn('action="/logout/"', body)
 
     def test_admin_link_in_header_only_for_superusers(self):
         # The Admin link lives in the old-shell header's right cluster, so
@@ -1643,57 +1644,6 @@ class SectionNavigationTests(TestCase):
         r = self.client.get("/home/")
         body = r.content.decode()
         self.assertIn('href="/stock/"', body)
-
-
-class ProfileDsPreviewTests(TestCase):
-    # Temporary parallel route: the Profile page rebuilt on the design system,
-    # served at /profile-ds-preview/. Same context as the real /profile/, which
-    # stays old-shell until cutover. These guard the BP shell + the
-    # test-coupled invariants (username, dept name, logout action, the
-    # superuser-only admin link) on the preview namespace.
-    def setUp(self):
-        self.dept = Department.objects.create(name="Bakery")
-        U = get_user_model()
-        self.user = U.objects.create_user("alice", password="pw")
-        self.dept.members.add(self.user)
-        self.client = Client()
-        assert self.client.login(username="alice", password="pw")
-        self.client.get(f"/switch/{self.dept.pk}/")
-
-    def test_preview_renders_on_design_system_shell(self):
-        r = self.client.get("/profile-ds-preview/")
-        self.assertEqual(r.status_code, 200)
-        self.assertIn('<main class="ml-64 min-w-0">', r.content.decode())
-
-    def test_preview_requires_login(self):
-        c = Client()
-        r = c.get("/profile-ds-preview/")
-        self.assertEqual(r.status_code, 302)
-        self.assertIn("/login/", r.headers["Location"])
-
-    def test_preview_shows_username_departments_and_logout(self):
-        body = self.client.get("/profile-ds-preview/").content.decode()
-        self.assertIn("alice", body)
-        self.assertIn("Bakery", body)
-        self.assertIn('action="/logout/"', body)
-
-    def test_preview_departments_card_has_switch_link(self):
-        # A second department the user is in should expose a switch link back
-        # to /profile/ (the only UI for changing the active department).
-        other = Department.objects.create(name="Kitchen")
-        other.members.add(self.user)
-        body = self.client.get("/profile-ds-preview/").content.decode()
-        self.assertIn(f'href="/switch/{other.pk}/?next=/profile/"', body)
-        self.assertIn("current", body)
-
-    def test_preview_admin_link_only_for_superusers(self):
-        self.assertNotIn("/admin/", self.client.get("/profile-ds-preview/").content.decode())
-
-        U = get_user_model()
-        U.objects.create_superuser("boss", password="pw")
-        c = Client()
-        c.login(username="boss", password="pw")
-        self.assertIn('href="/admin/"', c.get("/profile-ds-preview/").content.decode())
 
 
 class PackSizeFilterTests(SimpleTestCase):

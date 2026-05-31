@@ -28,7 +28,6 @@ urlpatterns = [
     path("recipes/<int:pk>/delete/", views.recipe_delete, name="recipe_delete"),
     path("recipes/<int:pk>/sold/", views.recipe_set_sold, name="recipe_set_sold"),
     path("profile/", views.profile, name="profile"),
-    path("profile-ds-preview/", views.profile_ds_preview, name="profile_ds_preview"),
     path("switch/<int:pk>/", views.switch_department, name="switch_department"),
     path("suppliers/", views.suppliers, name="suppliers"),
     path("suppliers/<int:pk>/delete/", views.supplier_delete, name="supplier_delete"),

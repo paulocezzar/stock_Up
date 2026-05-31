@@ -1162,17 +1162,9 @@ def recipe_edit(request, pk, template_name="stock/recipe_edit_bp.html",
 
 
 @login_required
-def profile(request, template_name="stock/profile.html"):
+def profile(request):
     depts = user_departments(request.user)
-    return render(request, template_name, {"departments_list": depts})
-
-
-@login_required
-def profile_ds_preview(request):
-    # Temporary parallel route: the Profile page rebuilt on the design system,
-    # same context as the real /profile/. Cutover flips /profile/ to the BP
-    # template and removes this wrapper + its route.
-    return profile(request, template_name="stock/profile_bp.html")
+    return render(request, "stock/profile_bp.html", {"departments_list": depts})
 
 
 @login_required
