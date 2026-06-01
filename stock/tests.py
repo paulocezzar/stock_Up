@@ -12167,16 +12167,19 @@ class ProductionAggregationTests(TestCase):
         rows = production.by_sku_totals(self.dept, start, end)
         self.assertEqual(self._qty(rows, "Croissant (Loose)"), Decimal("7"))
 
-    def test_preview_route_requires_login(self):
+    def test_production_route_requires_login(self):
         c = Client()
-        r = c.get("/production-ds-preview/")
+        r = c.get("/production/")
         self.assertEqual(r.status_code, 302)
         self.assertIn("/login/", r.headers["Location"])
 
-    def test_preview_route_renders_on_bp_shell(self):
+    def test_production_route_renders_on_bp_shell(self):
         self._line(self.cust_a, datetime.date.today(), "Croissant (Loose)", 42)
-        r = self.client.get("/production-ds-preview/")
+        r = self.client.get("/production/")
         self.assertEqual(r.status_code, 200)
         body = r.content.decode()
         self.assertIn('<main class="ml-64 min-w-0">', body)
         self.assertIn("Croissant (Loose)", body)
+        # The BP rail carries a Production entry linking the real route.
+        self.assertIn('href="/production/"', body)
+        self.assertIn(">Production<", body)

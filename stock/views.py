@@ -2894,11 +2894,10 @@ def orders_home(request):
 
 
 @login_required
-def production_ds_preview(request):
-    # Temporary preview route for the Production page (by-SKU order
-    # consolidation, summed across ALL customers incl. internal). Real
-    # /production/ route + sidebar entry land at cutover. Thin layer over
-    # stock.production — the view only resolves the window + anchor.
+def production_view(request):
+    # Production page: by-SKU order consolidation summed across ALL customers
+    # (internal included), for a Daily / Weekly / Monthly / Yearly window. Thin
+    # layer over stock.production — the view only resolves the window + anchor.
     dept = current_department(request)
     if dept is None:
         return render(request, "stock/no_department.html")
