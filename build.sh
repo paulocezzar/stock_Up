@@ -82,3 +82,11 @@ if [ -d data/historical ]; then
         || echo "import_historical_orders $f had errors; continuing deploy."
   done
 fi
+
+# TEMPORARY — REMOVE AFTER ONE DEPLOY. Read-only SKU-link audit: prints the real
+# OrderLine->SaleProduct link rate + fragmentation to this deploy log so we can
+# design the backfill. Does NO database writes. Runs last, after every import,
+# so the catalogue + links + history are all in place.
+# >>> Paulo: delete the single `python manage.py audit_sku_links ...` line below
+#     once you've captured its output from the deploy log. <<<
+python manage.py audit_sku_links || echo "audit_sku_links failed; continuing deploy."

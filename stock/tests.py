@@ -12616,3 +12616,44 @@ class DispatchTests(TestCase):
     def test_traydelivery_registered_in_admin(self):
         from django.contrib import admin
         self.assertIn(TrayDelivery, admin.site._registry)
+
+
+class AuditSkuLinksTests(TestCase):
+    """The read-only SKU-link audit command must run and write NOTHING."""
+
+    def setUp(self):
+        self.dept = Department.objects.create(name="Bakery")
+        self.cust = Customer.objects.create(name="Garden Cafe", department=self.dept)
+        sp = SaleProduct.objects.create(
+            name="Croissant (Loose)", sage_number="C1", department=self.dept)
+        # An exact-name line, a normalised-only line (extra inner spaces), and an
+        # unmatched line — exercises every resolution branch.
+        for name in ["Croissant (Loose)", "Croissant ( Loose )", "Mystery Bun"]:
+            o = Order.objects.create(
+                customer=self.cust, department=self.dept,
+                order_date=datetime.date(2026, 5, 20))
+            OrderLine.objects.create(order=o, product_name=name, qty_ordered=1)
+        self.sp = sp
+
+    def test_command_runs_and_prints(self):
+        from io import StringIO
+        from django.core.management import call_command
+        out = StringIO()
+        call_command("audit_sku_links", stdout=out)
+        text = out.getvalue()
+        self.assertIn("SKU link audit", text)
+        self.assertIn("Bakery", text)
+        self.assertIn("no writes performed", text)
+
+    def test_command_writes_nothing(self):
+        from io import StringIO
+        from django.core.management import call_command
+        before = (OrderLine.objects.count(), SaleProduct.objects.count(),
+                  Order.objects.count(), Customer.objects.count(),
+                  # Snapshot the FK state too — the audit must not link anything.
+                  OrderLine.objects.filter(sale_product__isnull=False).count())
+        call_command("audit_sku_links", stdout=StringIO())
+        after = (OrderLine.objects.count(), SaleProduct.objects.count(),
+                 Order.objects.count(), Customer.objects.count(),
+                 OrderLine.objects.filter(sale_product__isnull=False).count())
+        self.assertEqual(before, after)
