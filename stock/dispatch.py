@@ -24,6 +24,7 @@ Render free tier). xhtml2pdf was rejected: it pulls svglib → rlpycairo →
 pycairo, and pycairo has no Linux wheel, so it would build from source against
 libcairo on deploy and break the free-tier build.
 """
+import os
 from decimal import Decimal
 from io import BytesIO
 
@@ -32,13 +33,21 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.platypus import (
-    SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer,
+    SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image as RLImage,
 )
 
 from .models import Customer, Order
 
 PRICED = "priced"
 UNPRICED = "unpriced"
+
+# The Newt crest + wordmark, cropped from the supplied screenshot (177×231 px,
+# native — never upscaled). Resolved off this package so it works regardless of
+# collectstatic. Placed top-right of every note's header.
+LOGO_PATH = os.path.join(os.path.dirname(__file__),
+                         "static", "stockup", "newt-logo.png")
+_LOGO_W_MM = 20
+_LOGO_H_MM = _LOGO_W_MM * 231 / 177  # preserve aspect ratio
 
 
 def qty_display(qty):
@@ -90,21 +99,25 @@ def get_order(customer, day, dept):
             .prefetch_related("lines").first())
 
 
-def build_note(order, *, trays="", qa_by=""):
+def build_note(order, *, trays="", packed_by=""):
     """Assemble the delivery-note data for ``order``.
 
     Returns a dict the PDF builder (and tests) consume directly::
 
-        {destination, location, delivery_date, priced, trays, qa_by,
+        {destination, location, delivery_date, priced, trays, packed_by,
          lines: [{product, qty_display, unit_price, line_total}],
-         grand_total}
+         total_qty, grand_total}
 
     ``priced`` is derived from the customer type. Prices use the snapshotted
     ``unit_price`` / ``line_value`` on each line, never the live catalogue.
+    ``total_qty`` is the summed ``qty_ordered`` (the unpriced note's bottom-line
+    total); ``grand_total`` is the priced money total (``None`` on unpriced).
     """
     priced = note_type_for(order.customer) == PRICED
     lines = []
+    total_qty = Decimal("0")
     for ln in order.lines.all():
+        total_qty += ln.qty_ordered or Decimal("0")
         lines.append({
             "product": ln.display_name,
             "qty_display": qty_display(ln.qty_ordered),
@@ -117,10 +130,17 @@ def build_note(order, *, trays="", qa_by=""):
         "delivery_date": order.order_date,
         "priced": priced,
         "trays": trays,
-        "qa_by": qa_by,
+        "packed_by": packed_by,
         "lines": lines,
+        "total_qty": total_qty,
         "grand_total": order.total_value() if priced else None,
     }
+
+
+def _qty_total_display(qty):
+    """Plain summed quantity for the total row — no ``kg`` suffix, since the
+    sum can mix counts and weights. Trailing zeros trimmed (``53.5``, ``53``)."""
+    return format(Decimal(qty), "f").rstrip("0").rstrip(".")
 
 
 def _money(v):
@@ -133,10 +153,11 @@ def _money(v):
 def build_note_pdf(note):
     """Render ``note`` (from :func:`build_note`) to A4 delivery-note PDF bytes.
 
-    Priced notes carry Trays Delivered / QA completed by header lines and
-    Price per unit / Line total columns with a grand total; unpriced notes drop
-    all of that. Empty trays / QA inputs print as a labelled blank line for
-    handwriting on the van.
+    Priced notes carry Trays Delivered header line and Price per unit / Line
+    total columns with a grand total; unpriced notes drop those but show a
+    summed quantity total. Both carry a Packed by line and the Newt logo. Empty
+    Trays / Packed by inputs print as a labelled blank line for handwriting on
+    the van.
     """
     buf = BytesIO()
     doc = SimpleDocTemplate(
@@ -147,22 +168,40 @@ def build_note_pdf(note):
     )
     styles = getSampleStyleSheet()
     h_title = ParagraphStyle(
-        "noteTitle", parent=styles["Title"], fontSize=20, spaceAfter=2)
+        "noteTitle", parent=styles["Title"], fontSize=20, spaceAfter=2,
+        alignment=0)
     h_sub = ParagraphStyle(
         "noteSub", parent=styles["Normal"], fontSize=10,
-        textColor=colors.HexColor("#666666"), spaceAfter=10)
+        textColor=colors.HexColor("#666666"))
     label = ParagraphStyle(
         "fieldLabel", parent=styles["Normal"], fontSize=9,
         textColor=colors.HexColor("#666666"))
     value = ParagraphStyle(
         "fieldValue", parent=styles["Normal"], fontSize=12, leading=15)
 
-    story = [Paragraph("DELIVERY NOTE", h_title)]
-    story.append(Paragraph(
-        "PRICED — internal / estate" if note["priced"]
-        else "Wholesale", h_sub))
+    # Masthead: title block on the left, Newt crest on the right.
+    title_block = [Paragraph("DELIVERY NOTE", h_title),
+                   Paragraph("Priced — internal / estate" if note["priced"]
+                             else "Wholesale", h_sub)]
+    logo_cell = ""
+    if os.path.exists(LOGO_PATH):
+        logo_cell = RLImage(LOGO_PATH, width=_LOGO_W_MM * mm,
+                            height=_LOGO_H_MM * mm)
+    masthead = Table([[title_block, logo_cell]],
+                     colWidths=[None, (_LOGO_W_MM + 4) * mm])
+    masthead.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (0, 0), "MIDDLE"),
+        ("VALIGN", (1, 0), (1, 0), "TOP"),
+        ("ALIGN", (1, 0), (1, 0), "RIGHT"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+    ]))
+    story = [masthead, Spacer(1, 8 * mm)]
 
-    # Header block. Destination + Delivery Date always; Trays + QA on priced.
+    # Header block. Destination + Delivery Date + Packed by always; Trays on
+    # priced (internal/estate) notes only.
     dest = note["destination"]
     if note["location"]:
         dest = f"{dest} — {note['location']}"
@@ -175,9 +214,9 @@ def build_note_pdf(note):
         header_rows.append(
             [Paragraph("Trays Delivered", label),
              Paragraph(note["trays"] or "_______________", value)])
-        header_rows.append(
-            [Paragraph("QA completed by", label),
-             Paragraph(note["qa_by"] or "_______________", value)])
+    header_rows.append(
+        [Paragraph("Packed by", label),
+         Paragraph(note["packed_by"] or "_______________", value)])
     header = Table(header_rows, colWidths=[38 * mm, None])
     header.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
@@ -217,6 +256,9 @@ def build_note_pdf(note):
                 Paragraph(ln["product"], cell),
                 Paragraph(ln["qty_display"], cell_r),
             ])
+        # Total-items row (quantity only — no prices on a wholesale note).
+        data.append([Paragraph("Total items", head),
+                     Paragraph(_qty_total_display(note["total_qty"]), head_r)])
         col_widths = [None, 30 * mm]
 
     table = Table(data, colWidths=col_widths, repeatRows=1)
@@ -229,10 +271,10 @@ def build_note_pdf(note):
         ("LINEBELOW", (0, 1), (-1, -2), 0.4, colors.HexColor("#dddddd")),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
     ]
-    if note["priced"]:
-        # Emphasise the grand-total row (the last row).
-        style.append(("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#1f2933")))
-        style.append(("LINEABOVE", (0, -1), (-1, -1), 0.6, colors.HexColor("#1f2933")))
+    # Emphasise the total row (the last row) — grand total on priced notes, the
+    # summed quantity on unpriced. Same styling on both.
+    style.append(("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#1f2933")))
+    style.append(("LINEABOVE", (0, -1), (-1, -1), 0.6, colors.HexColor("#1f2933")))
     table.setStyle(TableStyle(style))
     story.append(table)
 

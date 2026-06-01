@@ -2944,7 +2944,7 @@ def dispatch_ds_preview(request):
     customer_id = (request.GET.get("customer") or "").strip()
     date_raw = (request.GET.get("date") or "").strip()
     trays = (request.GET.get("trays") or "").strip()
-    qa_by = (request.GET.get("qa_by") or "").strip()
+    packed_by = (request.GET.get("packed_by") or "").strip()
 
     selected = None
     if customer_id.isdigit():
@@ -2957,7 +2957,7 @@ def dispatch_ds_preview(request):
         order = dispatch.get_order(selected, anchor, dept)
         note_type = dispatch.note_type_for(selected)
         if request.GET.get("generate") and order:
-            note = dispatch.build_note(order, trays=trays, qa_by=qa_by)
+            note = dispatch.build_note(order, trays=trays, packed_by=packed_by)
             pdf = dispatch.build_note_pdf(note)
             slug = slugify(selected.name) or "customer"
             fname = f"delivery-note-{slug}-{anchor:%Y-%m-%d}.pdf"
@@ -2971,7 +2971,7 @@ def dispatch_ds_preview(request):
         "selected_date": anchor,
         "date_provided": bool(date_raw),
         "trays": trays,
-        "qa_by": qa_by,
+        "packed_by": packed_by,
         "order": order,
         "note_type": note_type,
         "is_priced": note_type == dispatch.PRICED,

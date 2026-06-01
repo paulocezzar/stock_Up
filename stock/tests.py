@@ -12263,6 +12263,43 @@ class DispatchTests(TestCase):
         self.assertFalse(note["priced"])
         self.assertIsNone(note["grand_total"])
 
+    # --- quantity total (both notes; the unpriced note's bottom line) -------
+
+    def test_build_note_total_qty_summed(self):
+        o = self._order(self.wholesale, ("Croissant", 11, "1.10"),
+                        ("Loaf", 18, "2.20"), ("Focaccia", 2.5, "8.00"))
+        note = dispatch.build_note(o)
+        self.assertEqual(note["total_qty"], Decimal("31.5"))
+
+    def test_qty_total_display_trims_and_keeps_no_unit(self):
+        self.assertEqual(dispatch._qty_total_display(Decimal("31.500")), "31.5")
+        self.assertEqual(dispatch._qty_total_display(Decimal("31.000")), "31")
+
+    # --- packed by (rename of QA; on BOTH note types) -----------------------
+
+    def test_build_note_carries_packed_by(self):
+        o = self._order(self.wholesale, ("Croissant", 11, "1.10"))
+        note = dispatch.build_note(o, packed_by="Sam")
+        self.assertEqual(note["packed_by"], "Sam")
+
+    def test_packed_by_field_on_priced_generate_form(self):
+        self._order(self.estate, ("Croissant", 11, "1.10"))
+        body = self.client.get(
+            f"/dispatch-ds-preview/?customer={self.estate.pk}&date=2026-05-20"
+        ).content.decode()
+        self.assertIn("Packed by", body)
+        self.assertIn('name="packed_by"', body)
+        self.assertNotIn("QA completed by", body)
+
+    def test_packed_by_field_on_unpriced_generate_form(self):
+        # "Packed by" is on BOTH note types — wholesale orders are packed too.
+        self._order(self.wholesale, ("Croissant", 11, "1.10"))
+        body = self.client.get(
+            f"/dispatch-ds-preview/?customer={self.wholesale.pk}&date=2026-05-20"
+        ).content.decode()
+        self.assertIn("Packed by", body)
+        self.assertIn('name="packed_by"', body)
+
     # --- is_internal exclusion ----------------------------------------------
 
     def test_dispatchable_customers_excludes_is_internal(self):
@@ -12285,7 +12322,8 @@ class DispatchTests(TestCase):
 
     def test_pdf_generates_for_priced_note(self):
         o = self._order(self.estate, ("Croissant", 11, "1.10"), ("Focaccia", 3.75, "8.00"))
-        pdf = dispatch.build_note_pdf(dispatch.build_note(o, trays="6", qa_by="Sam"))
+        pdf = dispatch.build_note_pdf(
+            dispatch.build_note(o, trays="6", packed_by="Sam"))
         self.assertTrue(pdf.startswith(b"%PDF"))
         self.assertGreater(len(pdf), 500)
 
@@ -12294,6 +12332,21 @@ class DispatchTests(TestCase):
         pdf = dispatch.build_note_pdf(dispatch.build_note(o))
         self.assertTrue(pdf.startswith(b"%PDF"))
         self.assertGreater(len(pdf), 500)
+
+    def test_logo_asset_committed_and_embeds(self):
+        # The cropped Newt logo must exist where the PDF builder reads it, and a
+        # note built with it present must embed an image (bigger than a no-logo
+        # render of the same note).
+        import os
+        self.assertTrue(os.path.exists(dispatch.LOGO_PATH))
+        o = self._order(self.wholesale, ("Croissant", 11, "1.10"))
+        with_logo = dispatch.build_note_pdf(dispatch.build_note(o))
+        try:
+            dispatch.LOGO_PATH, real = "/no/such/logo.png", dispatch.LOGO_PATH
+            without = dispatch.build_note_pdf(dispatch.build_note(o))
+        finally:
+            dispatch.LOGO_PATH = real
+        self.assertGreater(len(with_logo), len(without))
 
     # --- preview route -------------------------------------------------------
 
