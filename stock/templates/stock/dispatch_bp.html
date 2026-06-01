@@ -57,6 +57,7 @@ live in stock.dispatch. v1 single-note; Sage column + batch are deferred.
           <span class="inline-flex items-center rounded-full bg-slate-200 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-slate-700 dark:bg-slate-700 dark:text-slate-200">Unpriced note</span>
         {% endif %}
         <span class="text-sm font-medium text-slate-700 dark:text-slate-300">{{ selected.name }}{% if selected.location %} — {{ selected.location }}{% endif %} · {{ selected_date|date:"D d M Y" }}</span>
+        <span data-testid="dispatch-ref" class="ml-auto font-mono text-xs text-slate-400 dark:text-slate-500">{{ reference }}</span>
       </div>
 
       <p class="mb-4 text-sm text-slate-500 dark:text-slate-400">
@@ -89,20 +90,24 @@ live in stock.dispatch. v1 single-note; Sage column + batch are deferred.
         </tbody>
       </table>
 
+      {% if error %}
+        <div data-testid="dispatch-error" class="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-800 dark:border-amber-800 dark:bg-amber-900/30 dark:text-amber-300">{{ error }}</div>
+      {% endif %}
+
       <form method="get" data-testid="dispatch-generate" class="flex flex-wrap items-end gap-4 border-t border-slate-100 pt-4 dark:border-slate-800">
         <input type="hidden" name="customer" value="{{ selected.pk }}">
         <input type="hidden" name="date" value="{{ selected_date|date:'Y-m-d' }}">
         <input type="hidden" name="generate" value="1">
         {% if is_priced %}
           <div class="flex flex-col gap-1.5">
-            <label class="text-xs font-medium text-slate-500 dark:text-slate-400">Trays delivered <span class="text-slate-400">(optional)</span></label>
-            <input type="text" name="trays" value="{{ trays }}" placeholder="prints blank if empty"
+            <label class="text-xs font-medium text-slate-500 dark:text-slate-400">Trays delivered <span class="text-slate-400">(required)</span></label>
+            <input type="text" name="trays" value="{{ trays }}" required placeholder="e.g. 6"
                    class="h-10 w-[180px] rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 shadow-sm outline-none focus:border-slate-400 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
           </div>
         {% endif %}
         <div class="flex flex-col gap-1.5">
-          <label class="text-xs font-medium text-slate-500 dark:text-slate-400">Packed by <span class="text-slate-400">(optional)</span></label>
-          <input type="text" name="packed_by" value="{{ packed_by }}" placeholder="prints blank if empty"
+          <label class="text-xs font-medium text-slate-500 dark:text-slate-400">Packed by <span class="text-slate-400">(required)</span></label>
+          <input type="text" name="packed_by" value="{{ packed_by }}" required placeholder="your name"
                  class="h-10 w-[180px] rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 shadow-sm outline-none focus:border-slate-400 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
         </div>
         <button type="submit"

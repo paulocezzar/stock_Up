@@ -2953,17 +2953,28 @@ def dispatch_ds_preview(request):
 
     order = None
     note_type = None
+    error = None
     if selected and date_raw:
         order = dispatch.get_order(selected, anchor, dept)
         note_type = dispatch.note_type_for(selected)
         if request.GET.get("generate") and order:
-            note = dispatch.build_note(order, trays=trays, packed_by=packed_by)
-            pdf = dispatch.build_note_pdf(note)
-            slug = slugify(selected.name) or "customer"
-            fname = f"delivery-note-{slug}-{anchor:%Y-%m-%d}.pdf"
-            resp = HttpResponse(pdf, content_type="application/pdf")
-            resp["Content-Disposition"] = f'attachment; filename="{fname}"'
-            return resp
+            # Trays Delivered (priced notes) and Packed by (both) are required —
+            # don't produce a PDF until they're filled.
+            missing = []
+            if note_type == dispatch.PRICED and not trays:
+                missing.append("Trays delivered")
+            if not packed_by:
+                missing.append("Packed by")
+            if missing:
+                error = "Fill in " + " and ".join(missing) + " before generating."
+            else:
+                note = dispatch.build_note(order, trays=trays, packed_by=packed_by)
+                pdf = dispatch.build_note_pdf(note)
+                slug = slugify(selected.name) or "customer"
+                fname = f"delivery-note-{slug}-{anchor:%Y-%m-%d}.pdf"
+                resp = HttpResponse(pdf, content_type="application/pdf")
+                resp["Content-Disposition"] = f'attachment; filename="{fname}"'
+                return resp
 
     return render(request, "stock/dispatch_bp.html", {
         "customers": customers,
@@ -2975,6 +2986,8 @@ def dispatch_ds_preview(request):
         "order": order,
         "note_type": note_type,
         "is_priced": note_type == dispatch.PRICED,
+        "reference": dispatch.note_reference(order) if order else None,
+        "error": error,
     })
 
 

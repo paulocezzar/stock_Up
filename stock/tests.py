@@ -12386,7 +12386,8 @@ class DispatchTests(TestCase):
     def test_generate_returns_priced_pdf_download(self):
         self._order(self.estate, ("Croissant", 11, "1.10"))
         r = self.client.get(
-            f"/dispatch-ds-preview/?customer={self.estate.pk}&date=2026-05-20&generate=1")
+            f"/dispatch-ds-preview/?customer={self.estate.pk}&date=2026-05-20"
+            "&trays=6&packed_by=Sam&generate=1")
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r["Content-Type"], "application/pdf")
         self.assertIn("attachment", r["Content-Disposition"])
@@ -12395,10 +12396,87 @@ class DispatchTests(TestCase):
     def test_generate_returns_unpriced_pdf_download(self):
         self._order(self.wholesale, ("Croissant", 11, "1.10"))
         r = self.client.get(
-            f"/dispatch-ds-preview/?customer={self.wholesale.pk}&date=2026-05-20&generate=1")
+            f"/dispatch-ds-preview/?customer={self.wholesale.pk}&date=2026-05-20"
+            "&packed_by=Sam&generate=1")
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r["Content-Type"], "application/pdf")
         self.assertTrue(r.content.startswith(b"%PDF"))
+
+    # --- required fields (Trays priced-only; Packed by both) ----------------
+
+    def test_generate_blocked_without_packed_by(self):
+        self._order(self.wholesale, ("Croissant", 11, "1.10"))
+        r = self.client.get(
+            f"/dispatch-ds-preview/?customer={self.wholesale.pk}&date=2026-05-20"
+            "&generate=1")
+        # No PDF — re-renders the page with a validation error instead.
+        self.assertEqual(r.status_code, 200)
+        self.assertNotEqual(r.get("Content-Type"), "application/pdf")
+        body = r.content.decode()
+        self.assertIn("dispatch-error", body)
+        self.assertIn("Packed by", body)
+
+    def test_generate_blocked_without_trays_on_priced(self):
+        self._order(self.estate, ("Croissant", 11, "1.10"))
+        r = self.client.get(
+            f"/dispatch-ds-preview/?customer={self.estate.pk}&date=2026-05-20"
+            "&packed_by=Sam&generate=1")
+        self.assertNotEqual(r.get("Content-Type"), "application/pdf")
+        self.assertIn("Trays delivered", r.content.decode())
+
+    def test_packed_by_input_marked_required(self):
+        self._order(self.wholesale, ("Croissant", 11, "1.10"))
+        body = self.client.get(
+            f"/dispatch-ds-preview/?customer={self.wholesale.pk}&date=2026-05-20"
+        ).content.decode()
+        self.assertIn('name="packed_by" value="" required', body)
+
+    # --- note reference (deterministic, stable) -----------------------------
+
+    def test_note_reference_format(self):
+        o = self._order(self.estate, ("Croissant", 11, "1.10"))
+        self.assertEqual(dispatch.note_reference(o), "DN-2026-05-20-GARDEN-CAFE")
+
+    def test_note_reference_stable_for_same_customer_day(self):
+        o1 = self._order(self.estate, ("Croissant", 11, "1.10"))
+        o2 = Order.objects.get(pk=o1.pk)
+        self.assertEqual(dispatch.note_reference(o1), dispatch.note_reference(o2))
+
+    def test_build_note_carries_reference(self):
+        o = self._order(self.wholesale, ("Croissant", 11, "1.10"))
+        self.assertEqual(dispatch.build_note(o)["reference"],
+                         "DN-2026-05-20-TEALS")
+
+    def test_reference_shown_on_confirm_screen(self):
+        self._order(self.estate, ("Croissant", 11, "1.10"))
+        body = self.client.get(
+            f"/dispatch-ds-preview/?customer={self.estate.pk}&date=2026-05-20"
+        ).content.decode()
+        self.assertIn("DN-2026-05-20-GARDEN-CAFE", body)
+
+    # --- sender block + signature block + pagination ------------------------
+
+    def test_sender_lines_are_the_office_details(self):
+        self.assertEqual(dispatch.SENDER_LINES, (
+            "Office: 01963 577777",
+            "Bruton, Somerset, BA7 7NG",
+            "thenewtinsomerset.com",
+        ))
+
+    def test_signature_block_kept_together(self):
+        from reportlab.platypus import KeepTogether
+        from reportlab.lib.styles import ParagraphStyle
+        block = dispatch._signature_block(ParagraphStyle("x"))
+        self.assertIsInstance(block, KeepTogether)
+
+    def test_pdf_generates_multipage_without_error(self):
+        # A long order spills onto a second page, exercising the repeated header
+        # + Page X of Y path. Just assert it builds cleanly.
+        lines = [(f"Product {i}", i + 1, "1.10") for i in range(70)]
+        o = self._order(self.estate, *lines)
+        pdf = dispatch.build_note_pdf(
+            dispatch.build_note(o, trays="6", packed_by="Sam"))
+        self.assertTrue(pdf.startswith(b"%PDF"))
 
     def test_no_order_message_when_missing(self):
         r = self.client.get(

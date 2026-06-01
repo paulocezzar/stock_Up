@@ -32,9 +32,15 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import mm
+from reportlab.pdfgen import canvas
 from reportlab.platypus import (
-    SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image as RLImage,
+    SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, KeepTogether,
+    Image as RLImage,
 )
+
+_DARK = colors.HexColor("#1f2933")
+_GREY = colors.HexColor("#666666")
+_RULE = colors.HexColor("#dddddd")
 
 from .models import Customer, Order
 
@@ -48,6 +54,14 @@ LOGO_PATH = os.path.join(os.path.dirname(__file__),
                          "static", "stockup", "newt-logo.png")
 _LOGO_W_MM = 20
 _LOGO_H_MM = _LOGO_W_MM * 231 / 177  # preserve aspect ratio
+
+# The Newt's general / office sender details — rendered as crisp text under the
+# logo (NOT cropped from the screenshot), the same on every note.
+SENDER_LINES = (
+    "Office: 01963 577777",
+    "Bruton, Somerset, BA7 7NG",
+    "thenewtinsomerset.com",
+)
 
 
 def qty_display(qty):
@@ -99,6 +113,18 @@ def get_order(customer, day, dept):
             .prefetch_related("lines").first())
 
 
+def note_reference(order):
+    """Deterministic delivery-note reference: ``DN-{YYYY-MM-DD}-{CUSTOMER-SLUG}``.
+
+    Stable for the same customer + day (no random / sequence component), so the
+    same order always prints the same reference — e.g.
+    ``DN-2026-05-20-GARDEN-CAFE``.
+    """
+    from django.utils.text import slugify
+    slug = slugify(order.customer.name).upper() or "CUSTOMER"
+    return f"DN-{order.order_date:%Y-%m-%d}-{slug}"
+
+
 def build_note(order, *, trays="", packed_by=""):
     """Assemble the delivery-note data for ``order``.
 
@@ -128,6 +154,7 @@ def build_note(order, *, trays="", packed_by=""):
         "destination": order.customer.name,
         "location": order.customer.location,
         "delivery_date": order.order_date,
+        "reference": note_reference(order),
         "priced": priced,
         "trays": trays,
         "packed_by": packed_by,
@@ -150,82 +177,140 @@ def _money(v):
     return f"£{Decimal(v).quantize(Decimal('0.01'))}"
 
 
+class _NumberedCanvas(canvas.Canvas):
+    """Two-pass canvas so the footer can show ``Page X of Y`` — the total page
+    count isn't known until every page has been laid out."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._saved_states = []
+
+    def showPage(self):
+        self._saved_states.append(dict(self.__dict__))
+        self._startPage()
+
+    def save(self):
+        total = len(self._saved_states)
+        for state in self._saved_states:
+            self.__dict__.update(state)
+            self.setFont("Helvetica", 8)
+            self.setFillColor(colors.HexColor("#888888"))
+            self.drawRightString(A4[0] - 18 * mm, 12 * mm,
+                                 f"Page {self._pageNumber} of {total}")
+            super().showPage()
+        super().save()
+
+
+def _draw_header(c, note):
+    """Draw the repeated header band — logo + sender + title + destination /
+    delivery-date / reference — at the top of every page (canvas-level so it
+    repeats automatically when the line table spills onto a second page)."""
+    W, H = A4
+    left, right, top = 18 * mm, W - 18 * mm, H - 13 * mm
+
+    c.setFillColor(_DARK)
+    c.setFont("Helvetica-Bold", 18)
+    c.drawString(left, top - 6 * mm, "DELIVERY NOTE")
+    c.setFont("Helvetica", 9)
+    c.setFillColor(_GREY)
+    c.drawString(left, top - 10.5 * mm,
+                 "Priced — internal / estate" if note["priced"] else "Wholesale")
+
+    dest = note["destination"]
+    if note["location"]:
+        dest = f"{dest} — {note['location']}"
+    info = [("Destination", dest),
+            ("Delivery Date", f"{note['delivery_date']:%a %d %b %Y}"),
+            ("Reference", note["reference"])]
+    y = top - 17 * mm
+    for lbl, val in info:
+        c.setFont("Helvetica", 8)
+        c.setFillColor(_GREY)
+        c.drawString(left, y, lbl)
+        c.setFont("Helvetica-Bold", 10)
+        c.setFillColor(_DARK)
+        c.drawString(left + 26 * mm, y, val)
+        y -= 5.5 * mm
+
+    if os.path.exists(LOGO_PATH):
+        lw, lh = _LOGO_W_MM * mm, _LOGO_H_MM * mm
+        c.drawImage(LOGO_PATH, right - lw, top - lh + 2 * mm, width=lw,
+                    height=lh, mask="auto", preserveAspectRatio=True)
+        sy = top - lh - 1 * mm
+    else:
+        sy = top - 4 * mm
+    c.setFont("Helvetica", 8)
+    c.setFillColor(_GREY)
+    for line in SENDER_LINES:
+        c.drawRightString(right, sy, line)
+        sy -= 3.8 * mm
+
+    c.setStrokeColor(_RULE)
+    c.setLineWidth(0.5)
+    c.line(left, H - 50 * mm, right, H - 50 * mm)
+
+
+def _signature_block(label):
+    """Footer signature block — labelled blank lines for Received by / Date /
+    Signature, signed on the van. Kept together so it never splits across pages."""
+    blank = ParagraphStyle("sigBlank", fontSize=9)
+    sig = Table([
+        [Paragraph("Received by", label), "", Paragraph("Date", label)],
+        ["", "", ""],
+        [Paragraph("Signature", label), "", ""],
+        ["", "", ""],
+    ], colWidths=[88 * mm, 8 * mm, 58 * mm],
+        rowHeights=[5 * mm, 9 * mm, 5 * mm, 9 * mm])
+    sig.setStyle(TableStyle([
+        ("SPAN", (0, 3), (2, 3)),
+        ("LINEBELOW", (0, 1), (0, 1), 0.6, _DARK),
+        ("LINEBELOW", (2, 1), (2, 1), 0.6, _DARK),
+        ("LINEBELOW", (0, 3), (2, 3), 0.6, _DARK),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
+    ]))
+    return KeepTogether([Spacer(1, 12 * mm), sig])
+
+
 def build_note_pdf(note):
     """Render ``note`` (from :func:`build_note`) to A4 delivery-note PDF bytes.
 
-    Priced notes carry Trays Delivered header line and Price per unit / Line
-    total columns with a grand total; unpriced notes drop those but show a
-    summed quantity total. Both carry a Packed by line and the Newt logo. Empty
-    Trays / Packed by inputs print as a labelled blank line for handwriting on
-    the van.
+    The header band (logo, sender block, destination / delivery-date /
+    reference) is drawn at canvas level so it repeats on every page, with a
+    ``Page X of Y`` footer. The body carries the fulfilment line (Trays
+    Delivered on priced notes, Packed by on both), the product table (Price per
+    unit / Line total + grand total on priced; a summed quantity total on
+    unpriced), and a Received-by / Date / Signature block.
     """
     buf = BytesIO()
     doc = SimpleDocTemplate(
         buf, pagesize=A4,
         leftMargin=18 * mm, rightMargin=18 * mm,
-        topMargin=16 * mm, bottomMargin=16 * mm,
+        topMargin=54 * mm, bottomMargin=20 * mm,
         title="Delivery Note",
     )
     styles = getSampleStyleSheet()
-    h_title = ParagraphStyle(
-        "noteTitle", parent=styles["Title"], fontSize=20, spaceAfter=2,
-        alignment=0)
-    h_sub = ParagraphStyle(
-        "noteSub", parent=styles["Normal"], fontSize=10,
-        textColor=colors.HexColor("#666666"))
     label = ParagraphStyle(
-        "fieldLabel", parent=styles["Normal"], fontSize=9,
-        textColor=colors.HexColor("#666666"))
+        "fieldLabel", parent=styles["Normal"], fontSize=9, textColor=_GREY)
     value = ParagraphStyle(
-        "fieldValue", parent=styles["Normal"], fontSize=12, leading=15)
+        "fieldValue", parent=styles["Normal"], fontSize=11, leading=14)
 
-    # Masthead: title block on the left, Newt crest on the right.
-    title_block = [Paragraph("DELIVERY NOTE", h_title),
-                   Paragraph("Priced — internal / estate" if note["priced"]
-                             else "Wholesale", h_sub)]
-    logo_cell = ""
-    if os.path.exists(LOGO_PATH):
-        logo_cell = RLImage(LOGO_PATH, width=_LOGO_W_MM * mm,
-                            height=_LOGO_H_MM * mm)
-    masthead = Table([[title_block, logo_cell]],
-                     colWidths=[None, (_LOGO_W_MM + 4) * mm])
-    masthead.setStyle(TableStyle([
-        ("VALIGN", (0, 0), (0, 0), "MIDDLE"),
-        ("VALIGN", (1, 0), (1, 0), "TOP"),
-        ("ALIGN", (1, 0), (1, 0), "RIGHT"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 0),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-        ("TOPPADDING", (0, 0), (-1, -1), 0),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-    ]))
-    story = [masthead, Spacer(1, 8 * mm)]
-
-    # Header block. Destination + Delivery Date + Packed by always; Trays on
-    # priced (internal/estate) notes only.
-    dest = note["destination"]
-    if note["location"]:
-        dest = f"{dest} — {note['location']}"
-    header_rows = [
-        [Paragraph("Destination", label), Paragraph(dest, value)],
-        [Paragraph("Delivery Date", label),
-         Paragraph(f"{note['delivery_date']:%a %d %b %Y}", value)],
-    ]
+    # Fulfilment line — Trays (priced only) + Packed by. Both are required at
+    # generate time, so they always carry a value here.
+    fulfil_rows = []
     if note["priced"]:
-        header_rows.append(
-            [Paragraph("Trays Delivered", label),
-             Paragraph(note["trays"] or "_______________", value)])
-    header_rows.append(
-        [Paragraph("Packed by", label),
-         Paragraph(note["packed_by"] or "_______________", value)])
-    header = Table(header_rows, colWidths=[38 * mm, None])
-    header.setStyle(TableStyle([
+        fulfil_rows.append(
+            [Paragraph("Trays Delivered", label), Paragraph(note["trays"], value)])
+    fulfil_rows.append(
+        [Paragraph("Packed by", label), Paragraph(note["packed_by"], value)])
+    fulfil = Table(fulfil_rows, colWidths=[38 * mm, None])
+    fulfil.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("TOPPADDING", (0, 0), (-1, -1), 3),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ("TOPPADDING", (0, 0), (-1, -1), 2),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
         ("LEFTPADDING", (0, 0), (-1, -1), 0),
     ]))
-    story.append(header)
-    story.append(Spacer(1, 8 * mm))
+    story = [fulfil, Spacer(1, 6 * mm)]
 
     # Line table.
     cell = ParagraphStyle("cell", parent=styles["Normal"], fontSize=10,
@@ -277,6 +362,11 @@ def build_note_pdf(note):
     style.append(("LINEABOVE", (0, -1), (-1, -1), 0.6, colors.HexColor("#1f2933")))
     table.setStyle(TableStyle(style))
     story.append(table)
+    story.append(_signature_block(label))
 
-    doc.build(story)
+    def _on_page(c, _doc):
+        _draw_header(c, note)
+
+    doc.build(story, onFirstPage=_on_page, onLaterPages=_on_page,
+              canvasmaker=_NumberedCanvas)
     return buf.getvalue()
