@@ -1083,6 +1083,49 @@ class OrderLine(models.Model):
         return (self.unit_price * self.qty_ordered).quantize(Decimal("0.01"))
 
 
+class TrayDelivery(models.Model):
+    """Trays sent out with one customer's delivery on one day — the "out" side
+    of tray tracking.
+
+    A future driver / return page records ``trays_collected`` (the "back"
+    side); outstanding per customer = ``sum(trays_delivered) −
+    sum(trays_collected)``. The ``trays_collected`` slot is here now (nullable
+    = not yet collected) so that page slots in with no schema change.
+
+    Deliberately STANDALONE — not a FK to ``Order``. The order importer
+    sweep-deletes any Order that ends a re-import with no lines
+    (``order_import.py``), so a delivery ledger keyed on the Order would be lost
+    on the next deploy. Keyed instead on the natural business key
+    ``(customer, order_date, department)`` — the same key the dispatch flow uses
+    to resolve a note — and written via ``update_or_create`` so regenerating a
+    note updates the one row rather than duplicating it.
+    """
+    customer = models.ForeignKey(
+        Customer, related_name="tray_deliveries", on_delete=models.CASCADE)
+    department = models.ForeignKey(
+        Department, related_name="tray_deliveries", on_delete=models.CASCADE,
+        null=True, blank=True)
+    order_date = models.DateField()
+    trays_delivered = models.PositiveIntegerField(default=0)
+    # The "back" side — null until a future driver/return page records it.
+    trays_collected = models.PositiveIntegerField(null=True, blank=True)
+    packed_by = models.CharField(max_length=120, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-order_date", "customer__name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["customer", "order_date", "department"],
+                name="traydelivery_unique_customer_date_dept"),
+        ]
+
+    def __str__(self):
+        return (f"{self.customer.name} {self.order_date:%d %b %Y}: "
+                f"{self.trays_delivered} trays")
+
+
 class RecipePackaging(models.Model):
     """A packaging item used by a recipe.
 

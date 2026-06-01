@@ -98,13 +98,11 @@ live in stock.dispatch. v1 single-note; Sage column + batch are deferred.
         <input type="hidden" name="customer" value="{{ selected.pk }}">
         <input type="hidden" name="date" value="{{ selected_date|date:'Y-m-d' }}">
         <input type="hidden" name="generate" value="1">
-        {% if is_priced %}
-          <div class="flex flex-col gap-1.5">
-            <label class="text-xs font-medium text-slate-500 dark:text-slate-400">Trays delivered <span class="text-slate-400">(required)</span></label>
-            <input type="text" name="trays" value="{{ trays }}" required placeholder="e.g. 6"
-                   class="h-10 w-[180px] rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 shadow-sm outline-none focus:border-slate-400 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
-          </div>
-        {% endif %}
+        <div class="flex flex-col gap-1.5">
+          <label class="text-xs font-medium text-slate-500 dark:text-slate-400">Trays delivered <span class="text-slate-400">(required)</span></label>
+          <input type="number" min="0" name="trays" value="{{ trays }}" required placeholder="e.g. 6"
+                 class="h-10 w-[180px] rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 shadow-sm outline-none focus:border-slate-400 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+        </div>
         <div class="flex flex-col gap-1.5">
           <label class="text-xs font-medium text-slate-500 dark:text-slate-400">Packed by <span class="text-slate-400">(required)</span></label>
           <input type="text" name="packed_by" value="{{ packed_by }}" required placeholder="your name"

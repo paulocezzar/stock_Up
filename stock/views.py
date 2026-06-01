@@ -2958,16 +2958,24 @@ def dispatch_ds_preview(request):
         order = dispatch.get_order(selected, anchor, dept)
         note_type = dispatch.note_type_for(selected)
         if request.GET.get("generate") and order:
-            # Trays Delivered (priced notes) and Packed by (both) are required —
-            # don't produce a PDF until they're filled.
+            # Trays Delivered + Packed by are required on BOTH note types — don't
+            # produce a PDF (or write a tray record) until they're filled, and
+            # Trays must be a whole number (it persists as a PositiveInteger).
             missing = []
-            if note_type == dispatch.PRICED and not trays:
+            if not trays:
                 missing.append("Trays delivered")
             if not packed_by:
                 missing.append("Packed by")
             if missing:
                 error = "Fill in " + " and ".join(missing) + " before generating."
+            elif not trays.isdigit():
+                error = "Trays delivered must be a whole number."
             else:
+                # Persist the tray-out record (one per customer-day-dept;
+                # regenerating updates it) before returning the PDF.
+                dispatch.record_tray_delivery(
+                    selected, anchor, dept,
+                    trays_delivered=int(trays), packed_by=packed_by)
                 note = dispatch.build_note(order, trays=trays, packed_by=packed_by)
                 pdf = dispatch.build_note_pdf(note)
                 slug = slugify(selected.name) or "customer"

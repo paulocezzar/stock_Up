@@ -7,7 +7,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import transaction
 from django.test import TestCase, SimpleTestCase, Client, tag
 from django.utils import timezone
-from .models import Department, Supplier, Product, SupplierPrice, Stocktake, StockLine, Delivery, Batch, Adjustment, IngredientAllergen, Recipe, RecipeLine, RecipeCycleError, RecipePackaging, Customer, SuppressedRecipe, SaleProduct, Order, OrderLine
+from .models import Department, Supplier, Product, SupplierPrice, Stocktake, StockLine, Delivery, Batch, Adjustment, IngredientAllergen, Recipe, RecipeLine, RecipeCycleError, RecipePackaging, Customer, SuppressedRecipe, SaleProduct, Order, OrderLine, TrayDelivery
 from .ai_extract import parse_lines_json, auto_match
 from .templatetags.pack_format import pack_size
 from . import production, financials, dispatch
@@ -12397,7 +12397,7 @@ class DispatchTests(TestCase):
         self._order(self.wholesale, ("Croissant", 11, "1.10"))
         r = self.client.get(
             f"/dispatch-ds-preview/?customer={self.wholesale.pk}&date=2026-05-20"
-            "&packed_by=Sam&generate=1")
+            "&trays=4&packed_by=Sam&generate=1")
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r["Content-Type"], "application/pdf")
         self.assertTrue(r.content.startswith(b"%PDF"))
@@ -12485,3 +12485,86 @@ class DispatchTests(TestCase):
         self.assertIn("dispatch-no-order", body)
         # No order → no generate button.
         self.assertNotIn("dispatch-generate", body)
+
+    # --- tray-delivery persistence (the "out" side of the ledger) -----------
+
+    def test_tray_delivery_unique_constraint(self):
+        from django.db import IntegrityError, transaction
+        TrayDelivery.objects.create(
+            customer=self.estate, department=self.dept, order_date=self.DAY,
+            trays_delivered=6)
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                TrayDelivery.objects.create(
+                    customer=self.estate, department=self.dept,
+                    order_date=self.DAY, trays_delivered=9)
+
+    def test_record_tray_delivery_upserts_not_duplicates(self):
+        dispatch.record_tray_delivery(
+            self.estate, self.DAY, self.dept, trays_delivered=6, packed_by="Sam")
+        dispatch.record_tray_delivery(
+            self.estate, self.DAY, self.dept, trays_delivered=9, packed_by="Alex")
+        rows = TrayDelivery.objects.filter(
+            customer=self.estate, order_date=self.DAY, department=self.dept)
+        self.assertEqual(rows.count(), 1)
+        self.assertEqual(rows.first().trays_delivered, 9)
+        self.assertEqual(rows.first().packed_by, "Alex")
+        # The "back" side is left untouched by the "out" write.
+        self.assertIsNone(rows.first().trays_collected)
+
+    def test_generate_writes_tray_record_for_priced(self):
+        self._order(self.estate, ("Croissant", 11, "1.10"))
+        r = self.client.get(
+            f"/dispatch-ds-preview/?customer={self.estate.pk}&date=2026-05-20"
+            "&trays=6&packed_by=Sam&generate=1")
+        self.assertEqual(r["Content-Type"], "application/pdf")
+        td = TrayDelivery.objects.get(
+            customer=self.estate, order_date=self.DAY, department=self.dept)
+        self.assertEqual(td.trays_delivered, 6)
+        self.assertEqual(td.packed_by, "Sam")
+
+    def test_generate_writes_tray_record_for_wholesale(self):
+        self._order(self.wholesale, ("Croissant", 11, "1.10"))
+        r = self.client.get(
+            f"/dispatch-ds-preview/?customer={self.wholesale.pk}&date=2026-05-20"
+            "&trays=4&packed_by=Alex&generate=1")
+        self.assertEqual(r["Content-Type"], "application/pdf")
+        td = TrayDelivery.objects.get(
+            customer=self.wholesale, order_date=self.DAY, department=self.dept)
+        self.assertEqual(td.trays_delivered, 4)
+
+    def test_regeneration_updates_tray_record(self):
+        self._order(self.estate, ("Croissant", 11, "1.10"))
+        url = (f"/dispatch-ds-preview/?customer={self.estate.pk}&date=2026-05-20"
+               "&packed_by=Sam&generate=1")
+        self.client.get(url + "&trays=6")
+        self.client.get(url + "&trays=9")
+        rows = TrayDelivery.objects.filter(customer=self.estate, order_date=self.DAY)
+        self.assertEqual(rows.count(), 1)
+        self.assertEqual(rows.first().trays_delivered, 9)
+
+    def test_generate_rejects_nonnumeric_trays(self):
+        self._order(self.estate, ("Croissant", 11, "1.10"))
+        r = self.client.get(
+            f"/dispatch-ds-preview/?customer={self.estate.pk}&date=2026-05-20"
+            "&trays=lots&packed_by=Sam&generate=1")
+        # No PDF, an error, and no tray record written.
+        self.assertNotEqual(r.get("Content-Type"), "application/pdf")
+        self.assertIn("whole number", r.content.decode())
+        self.assertFalse(TrayDelivery.objects.filter(customer=self.estate).exists())
+
+    def test_trays_required_on_wholesale_too(self):
+        self._order(self.wholesale, ("Croissant", 11, "1.10"))
+        r = self.client.get(
+            f"/dispatch-ds-preview/?customer={self.wholesale.pk}&date=2026-05-20"
+            "&packed_by=Alex&generate=1")
+        self.assertNotEqual(r.get("Content-Type"), "application/pdf")
+        self.assertIn("Trays delivered", r.content.decode())
+        self.assertFalse(TrayDelivery.objects.filter(customer=self.wholesale).exists())
+
+    def test_trays_input_shown_on_wholesale_form(self):
+        self._order(self.wholesale, ("Croissant", 11, "1.10"))
+        body = self.client.get(
+            f"/dispatch-ds-preview/?customer={self.wholesale.pk}&date=2026-05-20"
+        ).content.decode()
+        self.assertIn('type="number" min="0" name="trays"', body)

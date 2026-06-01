@@ -42,7 +42,7 @@ _DARK = colors.HexColor("#1f2933")
 _GREY = colors.HexColor("#666666")
 _RULE = colors.HexColor("#dddddd")
 
-from .models import Customer, Order
+from .models import Customer, Order, TrayDelivery
 
 PRICED = "priced"
 UNPRICED = "unpriced"
@@ -111,6 +111,18 @@ def get_order(customer, day, dept):
     return (Order.objects.filter(customer=customer, order_date=day,
                                  department=dept)
             .prefetch_related("lines").first())
+
+
+def record_tray_delivery(customer, day, dept, *, trays_delivered, packed_by):
+    """Upsert the tray-out record for one delivery (one per
+    customer-day-department). Regenerating a note updates the existing row
+    rather than creating a duplicate — the ``UniqueConstraint`` on the same key
+    guarantees it can't race into two rows. ``trays_collected`` is left untouched
+    (the future driver/return page owns the "back" side)."""
+    obj, _ = TrayDelivery.objects.update_or_create(
+        customer=customer, order_date=day, department=dept,
+        defaults={"trays_delivered": trays_delivered, "packed_by": packed_by})
+    return obj
 
 
 def note_reference(order):
@@ -278,7 +290,7 @@ def build_note_pdf(note):
     The header band (logo, sender block, destination / delivery-date /
     reference) is drawn at canvas level so it repeats on every page, with a
     ``Page X of Y`` footer. The body carries the fulfilment line (Trays
-    Delivered on priced notes, Packed by on both), the product table (Price per
+    Delivered + Packed by, on both note types), the product table (Price per
     unit / Line total + grand total on priced; a summed quantity total on
     unpriced), and a Received-by / Date / Signature block.
     """
@@ -295,14 +307,12 @@ def build_note_pdf(note):
     value = ParagraphStyle(
         "fieldValue", parent=styles["Normal"], fontSize=11, leading=14)
 
-    # Fulfilment line — Trays (priced only) + Packed by. Both are required at
-    # generate time, so they always carry a value here.
-    fulfil_rows = []
-    if note["priced"]:
-        fulfil_rows.append(
-            [Paragraph("Trays Delivered", label), Paragraph(note["trays"], value)])
-    fulfil_rows.append(
-        [Paragraph("Packed by", label), Paragraph(note["packed_by"], value)])
+    # Fulfilment line — Trays Delivered + Packed by, on BOTH note types. Both
+    # are required at generate time, so they always carry a value here.
+    fulfil_rows = [
+        [Paragraph("Trays Delivered", label), Paragraph(note["trays"], value)],
+        [Paragraph("Packed by", label), Paragraph(note["packed_by"], value)],
+    ]
     fulfil = Table(fulfil_rows, colWidths=[38 * mm, None])
     fulfil.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
