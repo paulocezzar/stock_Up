@@ -12568,3 +12568,48 @@ class DispatchTests(TestCase):
             f"/dispatch-ds-preview/?customer={self.wholesale.pk}&date=2026-05-20"
         ).content.decode()
         self.assertIn('type="number" min="0" name="trays"', body)
+
+    @staticmethod
+    def _pdf_text(pdf):
+        """Decode a reportlab PDF's visible text with stdlib only (its content
+        streams are ASCII85Decode → FlateDecode). Lets us assert what actually
+        renders on the page, not just what was passed in."""
+        import base64
+        import re
+        import zlib
+        out = []
+        for m in re.finditer(rb"stream\r?\n(.*?)endstream", pdf, re.DOTALL):
+            data = m.group(1).strip()
+            if data.endswith(b"~>"):
+                data = data[:-2]
+            try:
+                data = base64.a85decode(data)
+            except Exception:
+                pass
+            try:
+                data = zlib.decompress(data)
+            except Exception:
+                pass
+            out.append(data)
+        return b"".join(out)
+
+    def test_wholesale_pdf_actually_renders_trays_line(self):
+        # Guards the exact regression Paulo flagged: the UNPRICED note must
+        # print the Trays Delivered line (and never a price column).
+        o = self._order(self.wholesale, ("Croissant", 11, "1.10"))
+        pdf = dispatch.build_note_pdf(
+            dispatch.build_note(o, trays="5", packed_by="Alex"))
+        text = self._pdf_text(pdf)
+        self.assertIn(b"Trays Delivered", text)
+        self.assertIn(b"Packed by", text)
+        self.assertNotIn(b"Price/unit", text)
+
+    def test_priced_pdf_renders_trays_line(self):
+        o = self._order(self.estate, ("Croissant", 11, "1.10"))
+        pdf = dispatch.build_note_pdf(
+            dispatch.build_note(o, trays="6", packed_by="Sam"))
+        self.assertIn(b"Trays Delivered", self._pdf_text(pdf))
+
+    def test_traydelivery_registered_in_admin(self):
+        from django.contrib import admin
+        self.assertIn(TrayDelivery, admin.site._registry)

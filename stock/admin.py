@@ -1,7 +1,7 @@
 from django.contrib import admin
 from .models import (
     Department, Supplier, Product, SupplierPrice, Stocktake, StockLine,
-    SuppressedRecipe, Customer,
+    SuppressedRecipe, Customer, TrayDelivery,
 )
 
 
@@ -66,3 +66,13 @@ class SuppressedRecipeAdmin(admin.ModelAdmin):
     (the next bulk re-import will then re-create the recipe)."""
     list_display = ("code", "reason", "suppressed_at")
     search_fields = ("code", "reason")
+
+
+@admin.register(TrayDelivery)
+class TrayDeliveryAdmin(admin.ModelAdmin):
+    """The tray ledger — trays out (and, later, collected) per customer-day.
+    A read-window until the driver/return page exists."""
+    list_display = ("customer", "order_date", "department", "trays_delivered",
+                    "trays_collected", "packed_by", "updated_at")
+    list_filter = ("department", "order_date")
+    search_fields = ("customer__name",)
