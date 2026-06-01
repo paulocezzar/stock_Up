@@ -2926,13 +2926,14 @@ def production_view(request):
 
 
 @login_required
-def dispatch_ds_preview(request):
-    # Dispatch page (preview): generate a per-customer delivery-note PDF for one
-    # day. Internal customers get a PRICED note, wholesale an UNPRICED one. Thin
-    # layer over stock.dispatch. Two-step by design — selecting a customer + date
-    # resolves the note type and shows it for confirmation BEFORE the PDF is
-    # produced, so a misclassified-as-internal wholesale account can't silently
-    # leak prices. The Generate button re-submits with generate=1.
+def dispatch_view(request):
+    # Dispatch page: generate a per-customer delivery-note PDF for one day and
+    # record the trays out. Internal customers get a PRICED note, wholesale an
+    # UNPRICED one. Thin layer over stock.dispatch. Two-step by design —
+    # selecting a customer + date resolves the note type and shows it for
+    # confirmation BEFORE the PDF is produced, so a misclassified-as-internal
+    # wholesale account can't silently leak prices. The Generate button
+    # re-submits with generate=1.
     from django.http import HttpResponse
     from django.utils.text import slugify
 

@@ -98,10 +98,8 @@ urlpatterns = [
     path("orders/<int:pk>/edit/", views.order_edit, name="order_edit"),
     # Production — by-SKU order consolidation (Daily/Weekly/Monthly/Yearly).
     path("production/", views.production_view, name="production"),
-    # Dispatch — temporary preview route (per-customer delivery-note PDF). Real
-    # /dispatch/ route + sidebar entry land at cutover.
-    path("dispatch-ds-preview/", views.dispatch_ds_preview,
-         name="dispatch_ds_preview"),
+    # Dispatch — per-customer delivery-note PDF + tray-out ledger.
+    path("dispatch/", views.dispatch_view, name="dispatch"),
     path("orders/<int:pk>/delete/", views.order_delete, name="order_delete"),
     # Business Performance SPA + its DRF backend. The re_path catches any
     # client-side sub-route under /business-performance-dashboard/ so it

@@ -12285,7 +12285,7 @@ class DispatchTests(TestCase):
     def test_packed_by_field_on_priced_generate_form(self):
         self._order(self.estate, ("Croissant", 11, "1.10"))
         body = self.client.get(
-            f"/dispatch-ds-preview/?customer={self.estate.pk}&date=2026-05-20"
+            f"/dispatch/?customer={self.estate.pk}&date=2026-05-20"
         ).content.decode()
         self.assertIn("Packed by", body)
         self.assertIn('name="packed_by"', body)
@@ -12295,7 +12295,7 @@ class DispatchTests(TestCase):
         # "Packed by" is on BOTH note types — wholesale orders are packed too.
         self._order(self.wholesale, ("Croissant", 11, "1.10"))
         body = self.client.get(
-            f"/dispatch-ds-preview/?customer={self.wholesale.pk}&date=2026-05-20"
+            f"/dispatch/?customer={self.wholesale.pk}&date=2026-05-20"
         ).content.decode()
         self.assertIn("Packed by", body)
         self.assertIn('name="packed_by"', body)
@@ -12350,25 +12350,28 @@ class DispatchTests(TestCase):
 
     # --- preview route -------------------------------------------------------
 
-    def test_preview_route_requires_login(self):
+    def test_dispatch_route_requires_login(self):
         c = Client()
-        r = c.get("/dispatch-ds-preview/")
+        r = c.get("/dispatch/")
         self.assertEqual(r.status_code, 302)
         self.assertIn("/login/", r.headers["Location"])
 
-    def test_preview_route_renders_on_bp_shell(self):
-        r = self.client.get("/dispatch-ds-preview/")
+    def test_dispatch_route_renders_on_bp_shell(self):
+        r = self.client.get("/dispatch/")
         self.assertEqual(r.status_code, 200)
         body = r.content.decode()
         self.assertIn('<main class="ml-64 min-w-0">', body)
         self.assertIn("Dispatch", body)
         # is_internal customers must not appear in the picker.
         self.assertNotIn("Bakery Wastage", body)
+        # The BP rail carries a Dispatch entry linking the real route.
+        self.assertIn('href="/dispatch/"', body)
+        self.assertIn(">Dispatch<", body)
 
     def test_confirm_step_shows_priced_for_internal(self):
         self._order(self.estate, ("Croissant", 11, "1.10"))
         r = self.client.get(
-            f"/dispatch-ds-preview/?customer={self.estate.pk}&date=2026-05-20")
+            f"/dispatch/?customer={self.estate.pk}&date=2026-05-20")
         self.assertEqual(r.status_code, 200)
         body = r.content.decode()
         self.assertIn("Priced note", body)
@@ -12377,7 +12380,7 @@ class DispatchTests(TestCase):
     def test_confirm_step_shows_unpriced_for_wholesale(self):
         self._order(self.wholesale, ("Croissant", 11, "1.10"))
         r = self.client.get(
-            f"/dispatch-ds-preview/?customer={self.wholesale.pk}&date=2026-05-20")
+            f"/dispatch/?customer={self.wholesale.pk}&date=2026-05-20")
         body = r.content.decode()
         self.assertIn("Unpriced note", body)
         # The unpriced confirm preview must not render a price column.
@@ -12386,7 +12389,7 @@ class DispatchTests(TestCase):
     def test_generate_returns_priced_pdf_download(self):
         self._order(self.estate, ("Croissant", 11, "1.10"))
         r = self.client.get(
-            f"/dispatch-ds-preview/?customer={self.estate.pk}&date=2026-05-20"
+            f"/dispatch/?customer={self.estate.pk}&date=2026-05-20"
             "&trays=6&packed_by=Sam&generate=1")
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r["Content-Type"], "application/pdf")
@@ -12396,7 +12399,7 @@ class DispatchTests(TestCase):
     def test_generate_returns_unpriced_pdf_download(self):
         self._order(self.wholesale, ("Croissant", 11, "1.10"))
         r = self.client.get(
-            f"/dispatch-ds-preview/?customer={self.wholesale.pk}&date=2026-05-20"
+            f"/dispatch/?customer={self.wholesale.pk}&date=2026-05-20"
             "&trays=4&packed_by=Sam&generate=1")
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r["Content-Type"], "application/pdf")
@@ -12407,7 +12410,7 @@ class DispatchTests(TestCase):
     def test_generate_blocked_without_packed_by(self):
         self._order(self.wholesale, ("Croissant", 11, "1.10"))
         r = self.client.get(
-            f"/dispatch-ds-preview/?customer={self.wholesale.pk}&date=2026-05-20"
+            f"/dispatch/?customer={self.wholesale.pk}&date=2026-05-20"
             "&generate=1")
         # No PDF — re-renders the page with a validation error instead.
         self.assertEqual(r.status_code, 200)
@@ -12419,7 +12422,7 @@ class DispatchTests(TestCase):
     def test_generate_blocked_without_trays_on_priced(self):
         self._order(self.estate, ("Croissant", 11, "1.10"))
         r = self.client.get(
-            f"/dispatch-ds-preview/?customer={self.estate.pk}&date=2026-05-20"
+            f"/dispatch/?customer={self.estate.pk}&date=2026-05-20"
             "&packed_by=Sam&generate=1")
         self.assertNotEqual(r.get("Content-Type"), "application/pdf")
         self.assertIn("Trays delivered", r.content.decode())
@@ -12427,7 +12430,7 @@ class DispatchTests(TestCase):
     def test_packed_by_input_marked_required(self):
         self._order(self.wholesale, ("Croissant", 11, "1.10"))
         body = self.client.get(
-            f"/dispatch-ds-preview/?customer={self.wholesale.pk}&date=2026-05-20"
+            f"/dispatch/?customer={self.wholesale.pk}&date=2026-05-20"
         ).content.decode()
         self.assertIn('name="packed_by" value="" required', body)
 
@@ -12450,7 +12453,7 @@ class DispatchTests(TestCase):
     def test_reference_shown_on_confirm_screen(self):
         self._order(self.estate, ("Croissant", 11, "1.10"))
         body = self.client.get(
-            f"/dispatch-ds-preview/?customer={self.estate.pk}&date=2026-05-20"
+            f"/dispatch/?customer={self.estate.pk}&date=2026-05-20"
         ).content.decode()
         self.assertIn("DN-2026-05-20-GARDEN-CAFE", body)
 
@@ -12480,7 +12483,7 @@ class DispatchTests(TestCase):
 
     def test_no_order_message_when_missing(self):
         r = self.client.get(
-            f"/dispatch-ds-preview/?customer={self.estate.pk}&date=2026-05-20")
+            f"/dispatch/?customer={self.estate.pk}&date=2026-05-20")
         body = r.content.decode()
         self.assertIn("dispatch-no-order", body)
         # No order → no generate button.
@@ -12515,7 +12518,7 @@ class DispatchTests(TestCase):
     def test_generate_writes_tray_record_for_priced(self):
         self._order(self.estate, ("Croissant", 11, "1.10"))
         r = self.client.get(
-            f"/dispatch-ds-preview/?customer={self.estate.pk}&date=2026-05-20"
+            f"/dispatch/?customer={self.estate.pk}&date=2026-05-20"
             "&trays=6&packed_by=Sam&generate=1")
         self.assertEqual(r["Content-Type"], "application/pdf")
         td = TrayDelivery.objects.get(
@@ -12526,7 +12529,7 @@ class DispatchTests(TestCase):
     def test_generate_writes_tray_record_for_wholesale(self):
         self._order(self.wholesale, ("Croissant", 11, "1.10"))
         r = self.client.get(
-            f"/dispatch-ds-preview/?customer={self.wholesale.pk}&date=2026-05-20"
+            f"/dispatch/?customer={self.wholesale.pk}&date=2026-05-20"
             "&trays=4&packed_by=Alex&generate=1")
         self.assertEqual(r["Content-Type"], "application/pdf")
         td = TrayDelivery.objects.get(
@@ -12535,7 +12538,7 @@ class DispatchTests(TestCase):
 
     def test_regeneration_updates_tray_record(self):
         self._order(self.estate, ("Croissant", 11, "1.10"))
-        url = (f"/dispatch-ds-preview/?customer={self.estate.pk}&date=2026-05-20"
+        url = (f"/dispatch/?customer={self.estate.pk}&date=2026-05-20"
                "&packed_by=Sam&generate=1")
         self.client.get(url + "&trays=6")
         self.client.get(url + "&trays=9")
@@ -12546,7 +12549,7 @@ class DispatchTests(TestCase):
     def test_generate_rejects_nonnumeric_trays(self):
         self._order(self.estate, ("Croissant", 11, "1.10"))
         r = self.client.get(
-            f"/dispatch-ds-preview/?customer={self.estate.pk}&date=2026-05-20"
+            f"/dispatch/?customer={self.estate.pk}&date=2026-05-20"
             "&trays=lots&packed_by=Sam&generate=1")
         # No PDF, an error, and no tray record written.
         self.assertNotEqual(r.get("Content-Type"), "application/pdf")
@@ -12556,7 +12559,7 @@ class DispatchTests(TestCase):
     def test_trays_required_on_wholesale_too(self):
         self._order(self.wholesale, ("Croissant", 11, "1.10"))
         r = self.client.get(
-            f"/dispatch-ds-preview/?customer={self.wholesale.pk}&date=2026-05-20"
+            f"/dispatch/?customer={self.wholesale.pk}&date=2026-05-20"
             "&packed_by=Alex&generate=1")
         self.assertNotEqual(r.get("Content-Type"), "application/pdf")
         self.assertIn("Trays delivered", r.content.decode())
@@ -12565,7 +12568,7 @@ class DispatchTests(TestCase):
     def test_trays_input_shown_on_wholesale_form(self):
         self._order(self.wholesale, ("Croissant", 11, "1.10"))
         body = self.client.get(
-            f"/dispatch-ds-preview/?customer={self.wholesale.pk}&date=2026-05-20"
+            f"/dispatch/?customer={self.wholesale.pk}&date=2026-05-20"
         ).content.decode()
         self.assertIn('type="number" min="0" name="trays"', body)
 
