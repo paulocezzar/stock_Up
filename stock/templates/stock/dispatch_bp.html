@@ -1,0 +1,120 @@
+{% extends "design_system/base.html" %}
+{% comment %}
+Dispatch (preview) — generate a per-customer delivery-note PDF for one day.
+Two-step by design: picking a customer + date resolves the note type (PRICED for
+internal/estate, UNPRICED for wholesale) and shows it for confirmation BEFORE the
+PDF is produced, so a misclassified wholesale account can't silently leak prices.
+The Generate form re-submits with generate=1 (a PDF download). Trays Delivered /
+QA completed by are optional dispatch-time inputs collected at the confirm step
+(priced note only); blanks print as labelled lines for handwriting. Data + PDF
+live in stock.dispatch. v1 single-note; Sage column + batch are deferred.
+{% endcomment %}
+{% load design_nav %}
+{% block title %}Dispatch · StockUp{% endblock %}
+
+{% block body %}
+<div class="mb-5">
+  <h1 class="font-display text-2xl font-semibold tracking-normal text-slate-950 dark:text-slate-100">Dispatch</h1>
+  <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">Generate a per-customer delivery note (PDF) for a given day</p>
+</div>
+
+{% comment %} Step 1 — pick customer + date {% endcomment %}
+<form method="get" data-testid="dispatch-pick" class="mb-5 rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+  <h3 class="mb-3 font-display text-base font-semibold text-slate-950 dark:text-slate-100">Delivery note</h3>
+  {% if customers %}
+    <div class="flex flex-wrap items-end gap-4">
+      <div class="flex flex-col gap-1.5">
+        <label class="text-xs font-medium text-slate-500 dark:text-slate-400">Customer</label>
+        <select name="customer"
+                class="h-10 w-[240px] rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 shadow-sm outline-none focus:border-slate-400 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+          <option value="">Pick a customer…</option>
+          {% for c in customers %}
+            <option value="{{ c.pk }}" {% if selected and selected.pk == c.pk %}selected{% endif %}>{{ c.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="flex flex-col gap-1.5">
+        <label class="text-xs font-medium text-slate-500 dark:text-slate-400">Delivery date</label>
+        <input type="date" name="date" value="{{ selected_date|date:'Y-m-d' }}"
+               class="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 shadow-sm outline-none focus:border-slate-400 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+      </div>
+      <button type="submit"
+              class="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-slate-950 px-4 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-200">Check order</button>
+    </div>
+  {% else %}
+    <p class="text-sm text-slate-500 dark:text-slate-400">No deliverable customers in this department yet.</p>
+  {% endif %}
+</form>
+
+{% comment %} Step 2 — confirm note type, then generate {% endcomment %}
+{% if selected and date_provided %}
+  {% if order %}
+    <div data-testid="dispatch-confirm" class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <div class="mb-4 flex flex-wrap items-center gap-3">
+        {% if is_priced %}
+          <span class="inline-flex items-center rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">Priced note</span>
+        {% else %}
+          <span class="inline-flex items-center rounded-full bg-slate-200 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-slate-700 dark:bg-slate-700 dark:text-slate-200">Unpriced note</span>
+        {% endif %}
+        <span class="text-sm font-medium text-slate-700 dark:text-slate-300">{{ selected.name }}{% if selected.location %} — {{ selected.location }}{% endif %} · {{ selected_date|date:"D d M Y" }}</span>
+      </div>
+
+      <p class="mb-4 text-sm text-slate-500 dark:text-slate-400">
+        {% if is_priced %}
+          <strong class="text-slate-700 dark:text-slate-300">{{ selected.name }}</strong> is an internal/estate customer, so this note <strong class="text-slate-700 dark:text-slate-300">shows prices</strong>. Confirm that's correct — wholesale customers must get an unpriced note.
+        {% else %}
+          <strong class="text-slate-700 dark:text-slate-300">{{ selected.name }}</strong> is a wholesale customer, so this note has <strong class="text-slate-700 dark:text-slate-300">no prices</strong>.
+        {% endif %}
+      </p>
+
+      {% comment %} Compact line preview so the operator can sanity-check {% endcomment %}
+      <table data-testid="dispatch-lines" class="mb-4 w-full text-sm">
+        <thead>
+          <tr class="border-b border-slate-200 text-left text-xs font-semibold text-slate-500 dark:border-slate-800 dark:text-slate-400">
+            <th class="py-2 pr-2">Product</th>
+            <th class="py-2 px-2 text-right">Quantity</th>
+            {% if is_priced %}<th class="py-2 px-2 text-right">Price/unit</th>
+            <th class="py-2 pl-2 text-right">Line total</th>{% endif %}
+          </tr>
+        </thead>
+        <tbody>
+          {% for ln in order.lines.all %}
+            <tr class="border-b border-slate-100 last:border-0 dark:border-slate-800">
+              <td class="py-2 pr-2 font-medium text-slate-800 dark:text-slate-200">{{ ln.display_name }}</td>
+              <td class="py-2 px-2 text-right tabular text-slate-700 dark:text-slate-300">{{ ln.qty_ordered|floatformat:"-3" }}</td>
+              {% if is_priced %}<td class="py-2 px-2 text-right tabular text-slate-700 dark:text-slate-300">{{ ln.unit_price|gbp }}</td>
+              <td class="py-2 pl-2 text-right tabular text-slate-700 dark:text-slate-300">{{ ln.line_value|gbp }}</td>{% endif %}
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+
+      <form method="get" data-testid="dispatch-generate" class="flex flex-wrap items-end gap-4 border-t border-slate-100 pt-4 dark:border-slate-800">
+        <input type="hidden" name="customer" value="{{ selected.pk }}">
+        <input type="hidden" name="date" value="{{ selected_date|date:'Y-m-d' }}">
+        <input type="hidden" name="generate" value="1">
+        {% if is_priced %}
+          <div class="flex flex-col gap-1.5">
+            <label class="text-xs font-medium text-slate-500 dark:text-slate-400">Trays delivered <span class="text-slate-400">(optional)</span></label>
+            <input type="text" name="trays" value="{{ trays }}" placeholder="prints blank if empty"
+                   class="h-10 w-[180px] rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 shadow-sm outline-none focus:border-slate-400 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+          </div>
+          <div class="flex flex-col gap-1.5">
+            <label class="text-xs font-medium text-slate-500 dark:text-slate-400">QA completed by <span class="text-slate-400">(optional)</span></label>
+            <input type="text" name="qa_by" value="{{ qa_by }}" placeholder="prints blank if empty"
+                   class="h-10 w-[180px] rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 shadow-sm outline-none focus:border-slate-400 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+          </div>
+        {% endif %}
+        <button type="submit"
+                class="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-slate-950 px-4 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-200">
+          Generate {% if is_priced %}priced{% else %}unpriced{% endif %} note (PDF)
+        </button>
+      </form>
+    </div>
+  {% else %}
+    <div data-testid="dispatch-no-order" class="rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-500 shadow-sm dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+      No order found for <strong class="text-slate-700 dark:text-slate-300">{{ selected.name }}</strong> on {{ selected_date|date:"D d M Y" }}.
+    </div>
+  {% endif %}
+{% endif %}
+{% endblock %}

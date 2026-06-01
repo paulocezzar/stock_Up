@@ -16,6 +16,7 @@ from .recipe_import import (
     serialize_parsed, deserialize_parsed, RecipeParseError,
 )
 from . import production
+from . import dispatch
 
 
 def _carry_over_value(dept, product_id, exclude_stocktake_id=None):
@@ -2921,6 +2922,59 @@ def production_view(request):
         "rows": rows,
         "total_qty": total_qty,
         "n_products": len(rows),
+    })
+
+
+@login_required
+def dispatch_ds_preview(request):
+    # Dispatch page (preview): generate a per-customer delivery-note PDF for one
+    # day. Internal customers get a PRICED note, wholesale an UNPRICED one. Thin
+    # layer over stock.dispatch. Two-step by design — selecting a customer + date
+    # resolves the note type and shows it for confirmation BEFORE the PDF is
+    # produced, so a misclassified-as-internal wholesale account can't silently
+    # leak prices. The Generate button re-submits with generate=1.
+    from django.http import HttpResponse
+    from django.utils.text import slugify
+
+    dept = current_department(request)
+    if dept is None:
+        return render(request, "stock/no_department.html")
+
+    customers = dispatch.dispatchable_customers(dept)
+    customer_id = (request.GET.get("customer") or "").strip()
+    date_raw = (request.GET.get("date") or "").strip()
+    trays = (request.GET.get("trays") or "").strip()
+    qa_by = (request.GET.get("qa_by") or "").strip()
+
+    selected = None
+    if customer_id.isdigit():
+        selected = customers.filter(pk=customer_id).first()
+    anchor = _parse_order_date(date_raw) if date_raw else datetime.date.today()
+
+    order = None
+    note_type = None
+    if selected and date_raw:
+        order = dispatch.get_order(selected, anchor, dept)
+        note_type = dispatch.note_type_for(selected)
+        if request.GET.get("generate") and order:
+            note = dispatch.build_note(order, trays=trays, qa_by=qa_by)
+            pdf = dispatch.build_note_pdf(note)
+            slug = slugify(selected.name) or "customer"
+            fname = f"delivery-note-{slug}-{anchor:%Y-%m-%d}.pdf"
+            resp = HttpResponse(pdf, content_type="application/pdf")
+            resp["Content-Disposition"] = f'attachment; filename="{fname}"'
+            return resp
+
+    return render(request, "stock/dispatch_bp.html", {
+        "customers": customers,
+        "selected": selected,
+        "selected_date": anchor,
+        "date_provided": bool(date_raw),
+        "trays": trays,
+        "qa_by": qa_by,
+        "order": order,
+        "note_type": note_type,
+        "is_priced": note_type == dispatch.PRICED,
     })
 
 

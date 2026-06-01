@@ -10,7 +10,7 @@ from django.utils import timezone
 from .models import Department, Supplier, Product, SupplierPrice, Stocktake, StockLine, Delivery, Batch, Adjustment, IngredientAllergen, Recipe, RecipeLine, RecipeCycleError, RecipePackaging, Customer, SuppressedRecipe, SaleProduct, Order, OrderLine
 from .ai_extract import parse_lines_json, auto_match
 from .templatetags.pack_format import pack_size
-from . import production, financials
+from . import production, financials, dispatch
 
 
 class StockLineValueTests(TestCase):
@@ -12183,3 +12183,174 @@ class ProductionAggregationTests(TestCase):
         # The BP rail carries a Production entry linking the real route.
         self.assertIn('href="/production/"', body)
         self.assertIn(">Production<", body)
+
+
+class DispatchTests(TestCase):
+    """Dispatch page: per-customer delivery-note PDF for one day.
+
+    Pins the data-layer (one Order per customer-day), the priced-vs-unpriced
+    split driven by ``customer_type``, the ``is_internal`` exclusion, the
+    integer-vs-kg quantity display, and that both note types render to PDF.
+    """
+
+    DAY = datetime.date(2026, 5, 20)
+
+    def setUp(self):
+        U = get_user_model()
+        self.dept = Department.objects.create(name="Bakery")
+        self.other_dept = Department.objects.create(name="Butchery")
+        self.user = U.objects.create_user("alice", password="pw")
+        self.dept.members.add(self.user)
+        self.client = Client()
+        assert self.client.login(username="alice", password="pw")
+        self.client.get(f"/switch/{self.dept.pk}/")
+        self.estate = Customer.objects.create(
+            name="Garden Cafe", location="Main Estate", department=self.dept,
+            customer_type=Customer.INTERNAL)
+        self.wholesale = Customer.objects.create(
+            name="Teals", department=self.dept, customer_type=Customer.WHOLESALE)
+        self.waste = Customer.objects.create(
+            name="Bakery Wastage", department=self.dept,
+            customer_type=Customer.INTERNAL, is_internal=True)
+
+    def _order(self, customer, *lines, d=None, dept=None):
+        order = Order.objects.create(
+            customer=customer, department=dept or self.dept, order_date=d or self.DAY)
+        for name, qty, price in lines:
+            OrderLine.objects.create(
+                order=order, product_name=name,
+                qty_ordered=Decimal(str(qty)),
+                unit_price=None if price is None else Decimal(str(price)))
+        return order
+
+    # --- data layer: per-customer-per-day query -----------------------------
+
+    def test_get_order_returns_the_customer_day_order(self):
+        o = self._order(self.estate, ("Croissant", 11, "1.10"))
+        # A different customer + a different day must not bleed in.
+        self._order(self.wholesale, ("Croissant", 5, "1.10"))
+        self._order(self.estate, ("Croissant", 99, "1.10"), d=datetime.date(2026, 5, 21))
+        got = dispatch.get_order(self.estate, self.DAY, self.dept)
+        self.assertEqual(got.pk, o.pk)
+        self.assertEqual([l.product_name for l in got.lines.all()], ["Croissant"])
+
+    def test_get_order_is_department_scoped(self):
+        self._order(self.estate, ("Croissant", 11, "1.10"), dept=self.other_dept)
+        self.assertIsNone(dispatch.get_order(self.estate, self.DAY, self.dept))
+
+    def test_get_order_none_when_no_order(self):
+        self.assertIsNone(dispatch.get_order(self.estate, self.DAY, self.dept))
+
+    # --- priced vs unpriced by customer_type --------------------------------
+
+    def test_note_type_priced_for_internal(self):
+        self.assertEqual(dispatch.note_type_for(self.estate), dispatch.PRICED)
+
+    def test_note_type_unpriced_for_wholesale(self):
+        self.assertEqual(dispatch.note_type_for(self.wholesale), dispatch.UNPRICED)
+
+    def test_build_note_priced_carries_prices_and_total(self):
+        o = self._order(self.estate, ("Croissant", 11, "1.10"), ("Loaf", 2, "2.20"))
+        note = dispatch.build_note(o)
+        self.assertTrue(note["priced"])
+        self.assertEqual(note["grand_total"], Decimal("16.50"))
+        self.assertEqual(note["lines"][0]["unit_price"], Decimal("1.10"))
+        self.assertEqual(note["lines"][0]["line_total"], Decimal("12.10"))
+
+    def test_build_note_unpriced_drops_prices(self):
+        o = self._order(self.wholesale, ("Croissant", 11, "1.10"))
+        note = dispatch.build_note(o)
+        self.assertFalse(note["priced"])
+        self.assertIsNone(note["grand_total"])
+
+    # --- is_internal exclusion ----------------------------------------------
+
+    def test_dispatchable_customers_excludes_is_internal(self):
+        names = list(dispatch.dispatchable_customers(self.dept)
+                     .values_list("name", flat=True))
+        self.assertIn("Garden Cafe", names)
+        self.assertIn("Teals", names)
+        self.assertNotIn("Bakery Wastage", names)
+
+    # --- qty integer-vs-kg display ------------------------------------------
+
+    def test_qty_display_integer_count(self):
+        self.assertEqual(dispatch.qty_display(Decimal("11.000")), "11")
+
+    def test_qty_display_fractional_kg(self):
+        self.assertEqual(dispatch.qty_display(Decimal("3.750")), "3.75 kg")
+        self.assertEqual(dispatch.qty_display(Decimal("0.500")), "0.5 kg")
+
+    # --- PDF generation ------------------------------------------------------
+
+    def test_pdf_generates_for_priced_note(self):
+        o = self._order(self.estate, ("Croissant", 11, "1.10"), ("Focaccia", 3.75, "8.00"))
+        pdf = dispatch.build_note_pdf(dispatch.build_note(o, trays="6", qa_by="Sam"))
+        self.assertTrue(pdf.startswith(b"%PDF"))
+        self.assertGreater(len(pdf), 500)
+
+    def test_pdf_generates_for_unpriced_note(self):
+        o = self._order(self.wholesale, ("Croissant", 11, "1.10"))
+        pdf = dispatch.build_note_pdf(dispatch.build_note(o))
+        self.assertTrue(pdf.startswith(b"%PDF"))
+        self.assertGreater(len(pdf), 500)
+
+    # --- preview route -------------------------------------------------------
+
+    def test_preview_route_requires_login(self):
+        c = Client()
+        r = c.get("/dispatch-ds-preview/")
+        self.assertEqual(r.status_code, 302)
+        self.assertIn("/login/", r.headers["Location"])
+
+    def test_preview_route_renders_on_bp_shell(self):
+        r = self.client.get("/dispatch-ds-preview/")
+        self.assertEqual(r.status_code, 200)
+        body = r.content.decode()
+        self.assertIn('<main class="ml-64 min-w-0">', body)
+        self.assertIn("Dispatch", body)
+        # is_internal customers must not appear in the picker.
+        self.assertNotIn("Bakery Wastage", body)
+
+    def test_confirm_step_shows_priced_for_internal(self):
+        self._order(self.estate, ("Croissant", 11, "1.10"))
+        r = self.client.get(
+            f"/dispatch-ds-preview/?customer={self.estate.pk}&date=2026-05-20")
+        self.assertEqual(r.status_code, 200)
+        body = r.content.decode()
+        self.assertIn("Priced note", body)
+        self.assertIn("dispatch-confirm", body)
+
+    def test_confirm_step_shows_unpriced_for_wholesale(self):
+        self._order(self.wholesale, ("Croissant", 11, "1.10"))
+        r = self.client.get(
+            f"/dispatch-ds-preview/?customer={self.wholesale.pk}&date=2026-05-20")
+        body = r.content.decode()
+        self.assertIn("Unpriced note", body)
+        # The unpriced confirm preview must not render a price column.
+        self.assertNotIn("Price/unit", body)
+
+    def test_generate_returns_priced_pdf_download(self):
+        self._order(self.estate, ("Croissant", 11, "1.10"))
+        r = self.client.get(
+            f"/dispatch-ds-preview/?customer={self.estate.pk}&date=2026-05-20&generate=1")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r["Content-Type"], "application/pdf")
+        self.assertIn("attachment", r["Content-Disposition"])
+        self.assertTrue(r.content.startswith(b"%PDF"))
+
+    def test_generate_returns_unpriced_pdf_download(self):
+        self._order(self.wholesale, ("Croissant", 11, "1.10"))
+        r = self.client.get(
+            f"/dispatch-ds-preview/?customer={self.wholesale.pk}&date=2026-05-20&generate=1")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r["Content-Type"], "application/pdf")
+        self.assertTrue(r.content.startswith(b"%PDF"))
+
+    def test_no_order_message_when_missing(self):
+        r = self.client.get(
+            f"/dispatch-ds-preview/?customer={self.estate.pk}&date=2026-05-20")
+        body = r.content.decode()
+        self.assertIn("dispatch-no-order", body)
+        # No order → no generate button.
+        self.assertNotIn("dispatch-generate", body)

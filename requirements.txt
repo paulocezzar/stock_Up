@@ -6,3 +6,8 @@ dj-database-url>=2.1
 psycopg[binary]>=3.1
 openpyxl>=3.1
 anthropic>=0.40
+# Dispatch delivery-note PDFs. reportlab is pure-Python (py3-none-any wheel, no
+# system libs) so it installs cleanly on the Render free tier. NOT xhtml2pdf:
+# it pulls svglib -> rlpycairo -> pycairo, and pycairo has no Linux wheel, so it
+# would build from source against libcairo and break the build.
+reportlab>=4.0
