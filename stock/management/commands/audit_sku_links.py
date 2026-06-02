@@ -63,6 +63,7 @@ class Command(BaseCommand):
 
             n_exact = n_norm = n_fuzzy = n_none = 0
             cheap_win_lines = 0
+            unmatched = []  # names that resolve to NO SKU (not exact, not norm)
             for nm in names:
                 if _exact_key(nm) in exact:
                     n_exact += 1
@@ -73,18 +74,27 @@ class Command(BaseCommand):
                     cheap_win_lines += lines.filter(
                         product_name=nm, sale_product__isnull=True).count()
                     continue
+                # Unmatched: best fuzzy candidate is context-only (the importer
+                # never fuzzy-links), to see if it should map to an existing SKU
+                # or is genuinely absent from the catalogue.
                 nk = _norm_key(nm)
                 best = 0.0
+                best_sp = None
                 for ck in norm_keys:
                     r = SequenceMatcher(None, nk, ck).ratio()
                     if r > best:
-                        best = r
-                        if best >= 0.999:
-                            break
+                        best, best_sp = r, norm[ck]
                 if best >= FUZZY:
                     n_fuzzy += 1
                 else:
                     n_none += 1
+                unmatched.append({
+                    "name": nm,
+                    "lines": lines.filter(
+                        product_name=nm, sale_product__isnull=True).count(),
+                    "cand": best_sp,
+                    "pct": int(round(best * 100)),
+                })
 
             sage_blank = sum(1 for sp in sps
                              if not (sp.sage_number or "").strip())
@@ -107,6 +117,17 @@ class Command(BaseCommand):
                   f"(>= {CLUSTER}):")
                 for grp in clusters[:20]:
                     w(f"    {grp}")
+
+            if unmatched:
+                unmatched.sort(key=lambda u: (-u["lines"], u["name"]))
+                covered = sum(u["lines"] for u in unmatched)
+                w(f"  Unmatched names: {len(unmatched)} "
+                  f"(cover {covered} NULL line(s)) — name | NULL lines | "
+                  f"best fuzzy candidate:")
+                for u in unmatched:
+                    cand = (f"{u['cand'].name!r} ({u['pct']}%)"
+                            if u["cand"] is not None else "(no candidate)")
+                    w(f"    {u['name']!r} | {u['lines']} | -> {cand}")
 
         w("")
         w("=== end audit (no writes performed) ===")

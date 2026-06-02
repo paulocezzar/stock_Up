@@ -12829,6 +12829,18 @@ class AuditSkuLinksTests(TestCase):
         self.assertIn("Bakery", text)
         self.assertIn("no writes performed", text)
 
+    def test_unmatched_section_lists_no_match_names(self):
+        from io import StringIO
+        from django.core.management import call_command
+        out = StringIO()
+        call_command("audit_sku_links", stdout=out)
+        text = out.getvalue()
+        # The genuinely-unmatched name appears under the diagnostic section; the
+        # exact / normalised-only names do NOT (they resolve).
+        self.assertIn("Unmatched names:", text)
+        self.assertIn("Mystery Bun", text)
+        self.assertNotIn("'Croissant ( Loose )' |", text)  # normalised -> resolves
+
     def test_command_writes_nothing(self):
         from io import StringIO
         from django.core.management import call_command
