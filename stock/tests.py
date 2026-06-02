@@ -7,7 +7,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import transaction
 from django.test import TestCase, SimpleTestCase, Client, tag
 from django.utils import timezone
-from .models import Department, Supplier, Product, SupplierPrice, Stocktake, StockLine, Delivery, Batch, Adjustment, IngredientAllergen, Recipe, RecipeLine, RecipeCycleError, RecipePackaging, Customer, SuppressedRecipe, SaleProduct, Order, OrderLine, TrayDelivery
+from .models import Department, Supplier, Product, SupplierPrice, Stocktake, StockLine, Delivery, Batch, Adjustment, IngredientAllergen, Recipe, RecipeLine, RecipeCycleError, RecipePackaging, Customer, SuppressedRecipe, SaleProduct, Category, Order, OrderLine, TrayDelivery
 from .ai_extract import parse_lines_json, auto_match
 from .templatetags.pack_format import pack_size
 from . import production, financials, dispatch
@@ -6644,6 +6644,27 @@ class SaleProductsImportTests(TestCase):
         self.assertEqual(sp.link_source, SaleProduct.MANUAL)
         self.assertTrue(sp.link_confirmed)
 
+    def test_admin_set_category_survives_reimport(self):
+        # Category is an admin-only assignment with NO column on the Products
+        # tab. It must survive re-import purely because the importer never
+        # writes it (protection-by-omission). This test guards against a future
+        # edit adding `existing.category = …` to the refresh block — that would
+        # clobber the operator's grouping on every deploy. Note the product is
+        # a normal imported row (is_manual_entry=False), so it goes through the
+        # update branch, NOT the manual-skip branch.
+        from django.core.management import call_command
+        call_command("import_sale_products", self.path,
+                     "--department", "Bakery")
+        cat = Category.objects.create(name="Bread", sort_order=10)
+        sp = SaleProduct.objects.get(name="Apple Waste Sourdough (Loose)")
+        self.assertFalse(sp.is_manual_entry)
+        sp.category = cat
+        sp.save()
+        call_command("import_sale_products", self.path,
+                     "--department", "Bakery")
+        sp.refresh_from_db()
+        self.assertEqual(sp.category, cat)
+
     def test_manual_entry_row_skipped_by_importer(self):
         # A hand-created SaleProduct whose name happens to be in the
         # workbook is left entirely alone (is_manual_entry=True).
@@ -12367,6 +12388,170 @@ class ProductionAggregationTests(TestCase):
         # The BP rail carries a Production entry linking the real route.
         self.assertIn('href="/production/"', body)
         self.assertIn(">Production<", body)
+
+
+class ProductionCategoryGroupingTests(TestCase):
+    """Category grouping on the Production preview.
+
+    Pins the FK-via-Min() join and the Uncategorised bucket:
+      * category resolves through the linked SaleProduct's FK, NOT a re-match of
+        product_name against SaleProduct.name — so a renamed SKU (snapshot name
+        != catalogue name) still buckets by its real category;
+      * unlinked lines and linked-but-uncategorised products fall into
+        Uncategorised, sorted last, with a visible subtotal;
+      * the per-SKU quantities are byte-for-byte identical to the flat
+        by_sku_totals — grouping changes presentation, not the maths.
+    """
+
+    MON = datetime.date(2026, 5, 18)
+
+    def setUp(self):
+        U = get_user_model()
+        self.dept = Department.objects.create(name="Bakery")
+        self.user = U.objects.create_user("alice", password="pw")
+        self.dept.members.add(self.user)
+        self.client = Client()
+        assert self.client.login(username="alice", password="pw")
+        self.client.get(f"/switch/{self.dept.pk}/")
+        self.cust = Customer.objects.create(name="Garden Cafe", department=self.dept)
+        self.bread = Category.objects.create(name="Bread", sort_order=10)
+        self.cakes = Category.objects.create(name="Cakes", sort_order=30)
+
+    def _sp(self, name, category=None):
+        return SaleProduct.objects.create(
+            name=name, department=self.dept, category=category)
+
+    def _line(self, name, qty, sale_product=None, d=None):
+        order = Order.objects.create(
+            customer=self.cust, department=self.dept, order_date=d or self.MON)
+        OrderLine.objects.create(
+            order=order, sale_product=sale_product, product_name=name,
+            qty_ordered=Decimal(str(qty)))
+
+    def test_category_resolved_via_fk_not_name(self):
+        # SaleProduct renamed to "Sourdough v2" but the line snapshots the OLD
+        # name. The FK still points at the categorised product, so the row must
+        # bucket under Bread even though its product_name never matches the
+        # catalogue name.
+        sp = self._sp("Sourdough v2", category=self.bread)
+        self._line("Sourdough (Loose)", 40, sale_product=sp)
+        rows = production.by_sku_totals(self.dept, self.MON, self.MON)
+        row = next(r for r in rows if r["product"] == "Sourdough (Loose)")
+        self.assertEqual(row["cat_name"], "Bread")
+        buckets = production.bucket_by_category(rows)
+        self.assertEqual([b["category"] for b in buckets], ["Bread"])
+
+    def test_unlinked_line_goes_to_uncategorised(self):
+        # No sale_product FK at all (retired name) → Uncategorised.
+        self._line("Retired Loaf", 12, sale_product=None)
+        buckets = production.bucket_by_category(
+            production.by_sku_totals(self.dept, self.MON, self.MON))
+        self.assertEqual([b["category"] for b in buckets], ["Uncategorised"])
+        self.assertEqual(buckets[0]["subtotal"], Decimal("12"))
+
+    def test_linked_but_uncategorised_goes_to_uncategorised(self):
+        # Linked to a SaleProduct that has no category → Uncategorised.
+        sp = self._sp("Plain Bun", category=None)
+        self._line("Plain Bun", 8, sale_product=sp)
+        buckets = production.bucket_by_category(
+            production.by_sku_totals(self.dept, self.MON, self.MON))
+        self.assertEqual([b["category"] for b in buckets], ["Uncategorised"])
+
+    def test_buckets_sorted_by_sort_order_uncategorised_last(self):
+        self._line("Mystery", 5, sale_product=None)                       # Uncategorised
+        self._line("Cake", 5, sale_product=self._sp("Cake", self.cakes))  # sort 30
+        self._line("Loaf", 5, sale_product=self._sp("Loaf", self.bread))  # sort 10
+        buckets = production.bucket_by_category(
+            production.by_sku_totals(self.dept, self.MON, self.MON))
+        self.assertEqual([b["category"] for b in buckets],
+                         ["Bread", "Cakes", "Uncategorised"])
+
+    def test_subtotals_and_grand_total_match_flat(self):
+        self._line("Loaf", 40, sale_product=self._sp("Loaf", self.bread))
+        self._line("Bun", 10, sale_product=self._sp("Bun", self.bread))
+        self._line("Cake", 25, sale_product=self._sp("Cake", self.cakes))
+        self._line("Mystery", 7, sale_product=None)
+        rows = production.by_sku_totals(self.dept, self.MON, self.MON)
+        buckets = production.bucket_by_category(rows)
+        flat_total = sum((r["qty"] for r in rows), Decimal("0"))
+        bucket_total = sum((b["subtotal"] for b in buckets), Decimal("0"))
+        # Grouping must not change the maths.
+        self.assertEqual(bucket_total, flat_total)
+        self.assertEqual(flat_total, Decimal("82"))
+        by_cat = {b["category"]: b["subtotal"] for b in buckets}
+        self.assertEqual(by_cat["Bread"], Decimal("50"))
+        self.assertEqual(by_cat["Cakes"], Decimal("25"))
+        self.assertEqual(by_cat["Uncategorised"], Decimal("7"))
+
+    def test_preview_route_groups_for_all_windows(self):
+        self._line("Loaf", 40, sale_product=self._sp("Loaf", self.bread))
+        self._line("Mystery", 7, sale_product=None)
+        for window in production.WINDOWS:
+            r = self.client.get(
+                f"/production-cat-preview/?window={window}"
+                f"&date={self.MON:%Y-%m-%d}")
+            self.assertEqual(r.status_code, 200, window)
+            body = r.content.decode()
+            self.assertIn("Bread", body)
+            self.assertIn("Uncategorised", body)
+            self.assertIn("Loaf", body)
+
+    def test_preview_route_requires_login(self):
+        c = Client()
+        r = c.get("/production-cat-preview/")
+        self.assertEqual(r.status_code, 302)
+        self.assertIn("/login/", r.headers["Location"])
+
+
+class SaleProductCategoryAdminActionTests(TestCase):
+    """The bulk 'assign to category' admin action (third bulk layer)."""
+
+    URL = "/admin/stock/saleproduct/"
+
+    def setUp(self):
+        U = get_user_model()
+        self.admin = U.objects.create_superuser("boss", "b@x.io", "pw")
+        self.client = Client()
+        assert self.client.login(username="boss", password="pw")
+        self.dept = Department.objects.create(name="Bakery")
+        self.bread = Category.objects.create(name="Bread", sort_order=10)
+        self.a = SaleProduct.objects.create(name="Loaf A", department=self.dept)
+        self.b = SaleProduct.objects.create(name="Loaf B", department=self.dept)
+
+    def test_action_intermediate_page_lists_selection(self):
+        r = self.client.post(self.URL, {
+            "action": "assign_to_category",
+            "_selected_action": [self.a.pk, self.b.pk],
+        })
+        self.assertEqual(r.status_code, 200)
+        body = r.content.decode()
+        self.assertIn("Loaf A", body)
+        self.assertIn("Loaf B", body)
+
+    def test_action_applies_category(self):
+        r = self.client.post(self.URL, {
+            "action": "assign_to_category",
+            "_selected_action": [self.a.pk, self.b.pk],
+            "category": self.bread.pk,
+            "apply": "Apply",
+        }, follow=True)
+        self.assertEqual(r.status_code, 200)
+        self.a.refresh_from_db()
+        self.b.refresh_from_db()
+        self.assertEqual(self.a.category, self.bread)
+        self.assertEqual(self.b.category, self.bread)
+
+    def test_action_blank_clears_category(self):
+        self.a.category = self.bread
+        self.a.save()
+        self.client.post(self.URL, {
+            "action": "assign_to_category",
+            "_selected_action": [self.a.pk],
+            "category": "",
+            "apply": "Apply",
+        }, follow=True)
+        self.a.refresh_from_db()
+        self.assertIsNone(self.a.category)
 
 
 class DispatchTests(TestCase):

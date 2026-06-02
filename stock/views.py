@@ -2926,6 +2926,40 @@ def production_view(request):
 
 
 @login_required
+def production_cat_preview_view(request):
+    # PREVIEW of the Production page grouped by Category. Identical aggregation
+    # to production_view — same by_sku_totals, same per-SKU quantities — but the
+    # flat rows are bucketed under category headings (Uncategorised last) with a
+    # subtotal per heading. Lives on its own route so the live /production/ page
+    # is untouched until Paulo has seeded categories and verified grouping.
+    dept = current_department(request)
+    if dept is None:
+        return render(request, "stock/no_department.html")
+    window = (request.GET.get("window") or "daily").strip().lower()
+    if window not in production.WINDOWS:
+        window = "daily"
+    anchor = _parse_order_date(request.GET.get("date"))
+    start, end, label = production.window_range(window, anchor)
+    rows = production.by_sku_totals(dept, start, end)
+    buckets = production.bucket_by_category(rows)
+    total_qty = sum((r["qty"] for r in rows), Decimal("0"))
+    return render(request, "stock/production_cat_preview.html", {
+        "window": window,
+        "window_options": [
+            {"key": k, "label": production.WINDOW_LABELS[k]}
+            for k in production.WINDOWS
+        ],
+        "anchor": anchor,
+        "start": start,
+        "end": end,
+        "range_label": label,
+        "buckets": buckets,
+        "total_qty": total_qty,
+        "n_products": len(rows),
+    })
+
+
+@login_required
 def dispatch_view(request):
     # Dispatch page: generate a per-customer delivery-note PDF for one day and
     # record the trays out. Internal customers get a PRICED note, wholesale an

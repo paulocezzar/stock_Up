@@ -27,10 +27,16 @@ buffers, or kg conversion — those are deferred to a later feature.
 from datetime import date, timedelta
 from decimal import Decimal
 
-from django.db.models import Sum
+from django.db.models import Min, Sum
 
 from .financials import _monday_of
 from .models import OrderLine
+
+# Bucket label and sort sentinel for lines with no resolvable category —
+# unlinked (retired-name) lines and linked-but-uncategorised products both
+# land here so nothing silently disappears. Sentinel sorts last.
+UNCATEGORISED = "Uncategorised"
+_UNCATEGORISED_SORT = 10 ** 9
 
 # Window keys in display order. The view validates ``?window=`` against this
 # and the template renders the toggle from it.
@@ -88,8 +94,53 @@ def by_sku_totals(dept, start, end):
         order__order_date__range=(start, end),
     ).values("product_name").annotate(
         qty=Sum("qty_ordered"),
+        # Category resolved through the linked SaleProduct's FK, NOT a re-match
+        # of product_name against SaleProduct.name: the snapshot name can drift
+        # from the catalogue name after a rename, but the FK still points at the
+        # right product, so the FK is the durable join. All linked lines sharing
+        # a product_name share one SaleProduct (name is unique) and thus one
+        # category, so Min() just picks that value; unlinked lines contribute
+        # NULL, which Min() ignores. If EVERY line for a name is unlinked, or the
+        # product is uncategorised, both come back NULL → Uncategorised bucket.
+        cat_name=Min("sale_product__category__name"),
+        cat_sort=Min("sale_product__category__sort_order"),
     ).order_by("-qty", "product_name"))
     return [
-        {"product": r["product_name"], "qty": r["qty"] or Decimal("0")}
+        {
+            "product": r["product_name"],
+            "qty": r["qty"] or Decimal("0"),
+            "cat_name": r["cat_name"],
+            "cat_sort": r["cat_sort"],
+        }
         for r in rows
     ]
+
+
+def bucket_by_category(rows):
+    """Group flat ``by_sku_totals`` rows under their category heading.
+
+    Takes the list returned by :func:`by_sku_totals` and returns
+    ``[{category, cat_sort, rows, subtotal}]`` ordered by ``cat_sort`` then
+    category name, with the Uncategorised bucket sorted last. Within each
+    bucket the rows keep their incoming order (biggest-first), so the
+    consolidation maths and per-SKU quantities are byte-for-byte identical to
+    the flat view — this only adds headings and per-category subtotals.
+
+    A row's category is its resolved ``cat_name`` (via the FK); rows with a
+    NULL ``cat_name`` (unlinked or uncategorised) fall into ``Uncategorised``.
+    """
+    buckets = {}
+    for r in rows:
+        name = r["cat_name"] or UNCATEGORISED
+        sort = r["cat_sort"] if r["cat_sort"] is not None else _UNCATEGORISED_SORT
+        b = buckets.get(name)
+        if b is None:
+            b = buckets[name] = {
+                "category": name,
+                "cat_sort": sort,
+                "rows": [],
+                "subtotal": Decimal("0"),
+            }
+        b["rows"].append(r)
+        b["subtotal"] += r["qty"]
+    return sorted(buckets.values(), key=lambda b: (b["cat_sort"], b["category"]))

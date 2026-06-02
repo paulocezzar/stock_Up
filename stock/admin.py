@@ -1,7 +1,10 @@
+from django import forms
 from django.contrib import admin
+from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
+from django.shortcuts import render
 from .models import (
     Department, Supplier, Product, SupplierPrice, Stocktake, StockLine,
-    SuppressedRecipe, Customer, TrayDelivery,
+    SuppressedRecipe, Customer, TrayDelivery, SaleProduct, Category,
 )
 
 
@@ -76,3 +79,59 @@ class TrayDeliveryAdmin(admin.ModelAdmin):
                     "trays_collected", "packed_by", "updated_at")
     list_filter = ("department", "order_date")
     search_fields = ("customer__name",)
+
+
+@admin.register(Category)
+class CategoryAdmin(admin.ModelAdmin):
+    list_display = ("name", "sort_order", "active")
+    list_editable = ("sort_order", "active")
+    ordering = ("sort_order", "name")
+    search_fields = ("name",)
+
+
+class CategoryAssignForm(forms.Form):
+    """The intermediate-page form for the bulk 'assign to category' action.
+    Carries the selected product ids through the round-trip and lets the
+    operator pick one category to apply to all of them."""
+    _selected_action = forms.CharField(widget=forms.MultipleHiddenInput)
+    category = forms.ModelChoiceField(
+        queryset=Category.objects.filter(active=True),
+        required=False,
+        help_text="Leave blank to clear the category (set Uncategorised).")
+
+
+@admin.register(SaleProduct)
+class SaleProductAdmin(admin.ModelAdmin):
+    # Three bulk layers, cheapest first: (1) list_editable category dropdown
+    # for grid-style inline assignment, (2) list_filter/search to work in
+    # batches of like products, (3) the assign_to_category action to set a
+    # whole filtered/searched selection in one POST. They compose — filter to
+    # a family, select all, apply.
+    list_display = ("name", "category", "department", "price", "active")
+    list_filter = ("category", "department", "active")
+    list_editable = ("category",)
+    search_fields = ("name", "sage_number")
+    actions = ("assign_to_category",)
+
+    @admin.action(description="Assign selected products to a category…")
+    def assign_to_category(self, request, queryset):
+        if "apply" in request.POST:
+            form = CategoryAssignForm(request.POST)
+            if form.is_valid():
+                category = form.cleaned_data["category"]
+                n = queryset.update(category=category)
+                label = category.name if category else "Uncategorised"
+                self.message_user(request, f"{n} product(s) set to {label}.")
+                return None  # fall through to the changelist
+        else:
+            form = CategoryAssignForm(initial={
+                "_selected_action": request.POST.getlist(
+                    ACTION_CHECKBOX_NAME),
+            })
+        return render(request, "admin/assign_category_action.html", {
+            "products": queryset,
+            "form": form,
+            "title": "Assign category",
+            "action_checkbox_name": ACTION_CHECKBOX_NAME,
+            "opts": self.model._meta,
+        })

@@ -205,6 +205,11 @@ def import_sale_products(file_or_path, department):
                 skipped_manual += 1
                 continue
             # Refresh basic fields from the workbook on every run.
+            # NEVER add `existing.category = …` here. The Products tab has no
+            # category column; category is an admin-only assignment on
+            # SaleProduct and is preserved across re-imports purely because
+            # this block doesn't touch it (protection-by-omission). Writing it
+            # here would clobber the operator's grouping on every deploy.
             existing.name = row["name"]  # whitespace-normalised re-write
             existing.price = row["price"]
             existing.sage_number = row["sage"]

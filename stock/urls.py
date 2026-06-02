@@ -98,6 +98,10 @@ urlpatterns = [
     path("orders/<int:pk>/edit/", views.order_edit, name="order_edit"),
     # Production — by-SKU order consolidation (Daily/Weekly/Monthly/Yearly).
     path("production/", views.production_view, name="production"),
+    # Preview of Production grouped by Category — separate route so the live
+    # page is untouched until categories are seeded and grouping verified.
+    path("production-cat-preview/", views.production_cat_preview_view,
+         name="production_cat_preview"),
     # Dispatch — per-customer delivery-note PDF + tray-out ledger.
     path("dispatch/", views.dispatch_view, name="dispatch"),
     path("orders/<int:pk>/delete/", views.order_delete, name="order_delete"),

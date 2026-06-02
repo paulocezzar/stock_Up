@@ -1,0 +1,22 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<p>Assign a category to the following {{ products|length }} product(s):</p>
+<ul>
+  {% for p in products %}
+    <li>{{ p.name }}{% if p.category %} <em>(currently {{ p.category }})</em>{% endif %}</li>
+  {% endfor %}
+</ul>
+<form action="" method="post">
+  {% csrf_token %}
+  {% for p in products %}
+    <input type="hidden" name="{{ action_checkbox_name }}" value="{{ p.pk }}">
+  {% endfor %}
+  <input type="hidden" name="action" value="assign_to_category">
+  {{ form.category.label_tag }} {{ form.category }}
+  <p class="help">{{ form.category.help_text }}</p>
+  <div class="submit-row">
+    <input type="submit" name="apply" value="Apply" class="default">
+    <a href="../" class="button cancel-link">Cancel</a>
+  </div>
+</form>
+{% endblock %}

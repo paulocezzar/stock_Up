@@ -447,6 +447,36 @@ class Customer(models.Model):
         return self.name
 
 
+class Category(models.Model):
+    """A production grouping for sellable goods — Bread, Pastry, Cakes,
+    Savoury… Assigned per SaleProduct by the admin; the Production sheet
+    groups its consolidated by-SKU quantities under these headings.
+
+    ``sort_order`` drives the heading order on the bake sheet (Bread before
+    Cakes) independently of the name, so the list reads in a sensible baking
+    sequence rather than alphabetically. Ties fall back to name.
+
+    Global — NOT department-scoped. Bread is Bread in every department; the
+    Production sheet is already dept-scoped via ``order__department`` on the
+    lines it sums, so the categories themselves stay shared.
+    """
+    name = models.CharField(max_length=80, unique=True)
+    sort_order = models.PositiveIntegerField(
+        default=100,
+        help_text="Lower sorts first on the bake sheet (Bread=10, "
+                  "Pastry=20…). Ties break by name.")
+    active = models.BooleanField(default=True)
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sort_order", "name"]
+        verbose_name_plural = "categories"
+
+    def __str__(self):
+        return self.name
+
+
 class SaleProduct(models.Model):
     """A sellable SKU on the bakery order sheet — DISTINCT from `Product`.
 
@@ -530,6 +560,15 @@ class SaleProduct(models.Model):
     department = models.ForeignKey(
         "Department", related_name="sale_products",
         on_delete=models.CASCADE, null=True, blank=True)
+    # Production grouping. Nullable — products start uncategorised and the
+    # admin assigns them. Set by the admin ONLY: the sale-products importer
+    # must NEVER write this field (see sale_product_import.import_sale_products),
+    # or every deploy would clobber the operator's assignments. Protection is
+    # by omission — the importer simply doesn't touch it.
+    category = models.ForeignKey(
+        "Category", related_name="sale_products",
+        on_delete=models.SET_NULL, null=True, blank=True,
+        help_text="Production grouping. Null = uncategorised.")
     active = models.BooleanField(default=True)
     is_manual_entry = models.BooleanField(default=False)
     created = models.DateTimeField(auto_now_add=True)
