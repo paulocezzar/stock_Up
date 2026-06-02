@@ -32,6 +32,7 @@ sheet's current state. Lines whose product can't be resolved
 from collections import OrderedDict
 from decimal import Decimal, InvalidOperation
 import datetime
+import re
 
 from django.db import IntegrityError, transaction
 
@@ -164,13 +165,39 @@ def _parse_price(v):
         return None
 
 
+def normalise_name_key(s):
+    """Strengthened name-match key — collapses ONLY case, internal whitespace,
+    and spacing just inside parentheses. Casefold; ``\\s+`` → single space;
+    ``(  x  )`` → ``(x)``. So "Pain Au Almond ( Loose )" and
+    "Pain au Almond (Loose)" land on the same key.
+
+    Deliberately conservative: it does NOT strip punctuation, ampersands,
+    numbers, underscores, or pack-size tokens, so genuinely different products
+    stay distinct ("…_1.75KG" vs "…_3.5KG", "… Sourdough" vs "… & Rye Sourdough",
+    "Apple Pies" vs "Mince Pies" never collapse). Mirrors the read-only audit's
+    key exactly.
+    """
+    s = (s or "").strip().lower()
+    s = re.sub(r"\s+", " ", s)
+    s = re.sub(r"\(\s+", "(", s)
+    s = re.sub(r"\s+\)", ")", s)
+    return s
+
+
 def _build_product_lookups(dept):
-    """Index this dept's SaleProducts by Sage no. and by name (both
-    case-insensitive, whitespace-trimmed) so the importer's hot loop
-    doesn't hammer the database."""
+    """Index this dept's SaleProducts by Sage no., by exact name, and by the
+    strengthened normalised key (all case-insensitive) so the importer's hot
+    loop doesn't hammer the database.
+
+    The normalised index drops AMBIGUOUS keys: if two distinct catalogue SKUs
+    normalise to the same key, neither is matchable that way — we never guess
+    between two real products. Exact name/sage matches are unaffected.
+    """
     from .models import SaleProduct
     by_sage = {}
     by_name = {}
+    by_norm = {}
+    norm_collisions = set()
     for sp in SaleProduct.objects.filter(department=dept):
         sage_key = (sp.sage_number or "").strip().lower()
         if sage_key and sage_key != "0":
@@ -178,7 +205,16 @@ def _build_product_lookups(dept):
         name_key = (sp.name or "").strip().lower()
         if name_key:
             by_name.setdefault(name_key, sp)
-    return by_sage, by_name
+        norm_key = normalise_name_key(sp.name)
+        if norm_key:
+            existing = by_norm.get(norm_key)
+            if existing is not None and existing.pk != sp.pk:
+                norm_collisions.add(norm_key)
+            else:
+                by_norm.setdefault(norm_key, sp)
+    for k in norm_collisions:
+        by_norm.pop(k, None)
+    return by_sage, by_name, by_norm
 
 
 # ---- price recovery for blank cells on customer / WHOLESALE tabs ----
@@ -342,14 +378,20 @@ def _resolve_unit_price(sheet_price, sage, name, *, recover_price=None):
     return recover_price(sage, name)
 
 
-def _match_product(row, by_sage, by_name):
+def _match_product(row, by_sage, by_name, by_norm=None):
     """Resolve a sheet row to a SaleProduct.
 
-    Sage No. wins when present (it's the operator's authoritative
-    code); exact-name match is the fallback so products without a
-    Sage code on the sheet still link if their name matches a known
-    SKU verbatim. Returns ``None`` when neither matches — the caller
-    surfaces the row as a failure.
+    Resolution order, most authoritative first:
+      1. Sage No. (the operator's authoritative code).
+      2. Exact name (verbatim, case/trim-insensitive).
+      3. Strengthened normalised name — collapses ONLY case / internal
+         whitespace / paren-spacing (see :func:`normalise_name_key`), so a line
+         that differs from a SKU by spacing alone links. Ambiguous normalised
+         keys were dropped when building ``by_norm``, so this never guesses
+         between two real products, and it never merges genuinely different
+         names. NO fuzzy matching.
+
+    Returns ``None`` when none match — the caller surfaces the row as a failure.
     """
     sage = (row.get("sage") or "").strip().lower()
     if sage and sage != "0":
@@ -361,6 +403,12 @@ def _match_product(row, by_sage, by_name):
         sp = by_name.get(name)
         if sp is not None:
             return sp
+    if by_norm:
+        norm_key = normalise_name_key(row.get("name"))
+        if norm_key:
+            sp = by_norm.get(norm_key)
+            if sp is not None:
+                return sp
     return None
 
 
@@ -395,7 +443,7 @@ def import_orders_for_tab(workbook, tab_name, customer, dept,
         raise ValueError(f"workbook has no '{tab_name}' tab")
     ws = workbook[tab_name]
     dates = read_tab_dates(ws)
-    by_sage, by_name = _build_product_lookups(dept)
+    by_sage, by_name, by_norm = _build_product_lookups(dept)
 
     # Wipe existing lines for this customer × dates so re-running the
     # importer converges to the sheet. Done in one queryset to avoid
@@ -420,7 +468,7 @@ def import_orders_for_tab(workbook, tab_name, customer, dept,
     }
 
     for row in iter_product_rows(ws):
-        sp = _match_product(row, by_sage, by_name)
+        sp = _match_product(row, by_sage, by_name, by_norm)
         # Snapshot the sheet's name + price on EVERY line — even when
         # no current catalogue product matches. Historical lines
         # (discontinued SKUs like "Almond Pastry", "Hot Cross Buns")
@@ -659,7 +707,7 @@ def import_wholesale_tab(workbook, *, recover_price=None):
     ws = workbook[WHOLESALE_TAB]
     dates = read_wholesale_dates(ws)
     bakery = Department.objects.filter(name="Bakery").first()
-    by_sage, by_name = _build_product_lookups_for_dept_or_bakery(bakery)
+    by_sage, by_name, by_norm = _build_product_lookups_for_dept_or_bakery(bakery)
 
     # Group rows by wholesale customer name (preserving first-seen casing
     # for display + reporting). One pass over the sheet — no DB hits.
@@ -737,7 +785,7 @@ def import_wholesale_tab(workbook, *, recover_price=None):
         cust_unmatched = 0
 
         for row in rows:
-            sp = _match_product(row, by_sage, by_name)
+            sp = _match_product(row, by_sage, by_name, by_norm)
             sheet_name = (row.get("name") or "").strip()
             sheet_price = row.get("price")
             unit_price = _resolve_unit_price(

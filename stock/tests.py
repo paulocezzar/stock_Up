@@ -8576,6 +8576,78 @@ def _seed_garden_cafe_products(dept):
     return out
 
 
+class ProductMatchKeyTests(TestCase):
+    """The strengthened name-match key: links spacing/case variants WITHOUT
+    ever merging genuinely different products."""
+
+    def setUp(self):
+        self.dept = Department.objects.create(name="Bakery")
+
+    def _sp(self, name, sage=""):
+        return SaleProduct.objects.create(
+            name=name, sage_number=sage, department=self.dept)
+
+    def _match(self, name, sage=""):
+        from stock.order_import import _build_product_lookups, _match_product
+        by_sage, by_name, by_norm = _build_product_lookups(self.dept)
+        return _match_product({"name": name, "sage": sage},
+                              by_sage, by_name, by_norm)
+
+    # --- normalisation only collapses case/whitespace/paren-spacing ----------
+
+    def test_normalise_collapses_case_whitespace_paren_spacing(self):
+        from stock.order_import import normalise_name_key as nk
+        self.assertEqual(nk("Pain Au Almond ( Loose )"),
+                         nk("pain au almond (loose)"))
+        self.assertEqual(nk("Croissant  (Pack/6)"), nk("croissant (pack/6)"))
+
+    def test_normalise_keeps_distinct_products_distinct(self):
+        from stock.order_import import normalise_name_key as nk
+        # Numbers / pack tokens, ampersands, and different words must NOT collapse.
+        self.assertNotEqual(nk("TN Rosemary Focaccia_1.75KG"),
+                            nk("TN Rosemary Focaccia_3.5KG"))
+        self.assertNotEqual(nk("Sliced Wholewheat Sourdough"),
+                            nk("Sliced Wholewheat & Rye Sourdough"))
+        self.assertNotEqual(nk("Crumble Topped Apple Pies"), nk("Mince Pies"))
+
+    # --- matching: variants link, distinct products stay separate ------------
+
+    def test_spacing_case_variant_links_via_normalised_key(self):
+        target = self._sp("Pain Au Almond (Loose)")
+        # The order line spells it "( Loose )" with stray spaces + different case.
+        self.assertEqual(self._match("pain au almond ( Loose )"), target)
+
+    def test_exact_match_still_wins_and_is_unaffected(self):
+        target = self._sp("Croissant (Loose)")
+        self.assertEqual(self._match("Croissant (Loose)"), target)
+
+    def test_does_not_merge_apple_and_mince_pies(self):
+        apple = self._sp("Crumble Topped Apple Pies")
+        mince = self._sp("Mince Pies")
+        self.assertEqual(self._match("Crumble Topped Apple Pies"), apple)
+        self.assertEqual(self._match("Mince Pies"), mince)
+
+    def test_does_not_merge_different_pack_sizes(self):
+        f175 = self._sp("TN Rosemary Focaccia_1.75KG")
+        f35 = self._sp("TN Rosemary Focaccia_3.5KG")
+        # A spacing variant of the 1.75 must resolve to 1.75, never 3.5.
+        self.assertEqual(self._match("TN Rosemary Focaccia_1.75KG "), f175)
+        self.assertEqual(self._match("TN Rosemary Focaccia_3.5KG"), f35)
+
+    def test_ambiguous_normalised_key_matches_nothing(self):
+        # Two distinct catalogue SKUs that normalise to the same key → the
+        # importer must NOT guess between them. Exact match still works; the
+        # normalised fallback returns None for the ambiguous key.
+        a = self._sp("Foo (Loose)")
+        self._sp("Foo ( Loose)")  # distinct row, same normalised key
+        self.assertEqual(self._match("Foo (Loose)"), a)           # exact wins
+        self.assertIsNone(self._match("Foo (  Loose  )"))          # ambiguous → no guess
+
+    def test_no_match_returns_none(self):
+        self._sp("Croissant (Loose)")
+        self.assertIsNone(self._match("Totally Different Product"))
+
+
 class OrderImportTests(TestCase):
     """End-to-end import of the GARDEN CAFE tab from the real workbook."""
 

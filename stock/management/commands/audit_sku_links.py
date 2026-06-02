@@ -15,31 +15,23 @@ anywhere in this file. It only queries and prints.
 Wired into build.sh for ONE deploy to capture the prod numbers in the Render
 deploy log, then removed.
 """
-import re
 from difflib import SequenceMatcher
 
 from django.core.management.base import BaseCommand
 
 from stock.models import Department, OrderLine, SaleProduct
+# Single source of truth: the audit and the importer share the exact same
+# strengthened key, so the audit's "cheap win" count matches what the importer
+# will actually link.
+from stock.order_import import normalise_name_key as _norm_key
 
 FUZZY = 0.85
 CLUSTER = 0.9
 
 
 def _exact_key(s):
-    """The importer's current name key: outer-trim + casefold only."""
+    """The importer's exact-name key: outer-trim + casefold only."""
     return (s or "").strip().lower()
-
-
-def _norm_key(s):
-    """Strengthened key: casefold, collapse internal whitespace to one space,
-    and normalise spacing just inside parentheses — so "Pain Au Almond ( Loose )"
-    and "Pain au Almond (Loose)" land on the same key."""
-    s = (s or "").strip().lower()
-    s = re.sub(r"\s+", " ", s)
-    s = re.sub(r"\(\s+", "(", s)
-    s = re.sub(r"\s+\)", ")", s)
-    return s
 
 
 class Command(BaseCommand):
