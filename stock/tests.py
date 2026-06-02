@@ -8648,6 +8648,118 @@ class ProductMatchKeyTests(TestCase):
         self.assertIsNone(self._match("Totally Different Product"))
 
 
+class RelinkOrderLinesTests(TestCase):
+    """Surgical NULL->value relink: dry-run by default, unambiguous-only,
+    never overwrites, fully reversible, doesn't touch the snapshot fields."""
+
+    def setUp(self):
+        self.dept = Department.objects.create(name="Bakery")
+        self.cust = Customer.objects.create(name="Garden Cafe", department=self.dept)
+
+    def _sp(self, name):
+        return SaleProduct.objects.create(name=name, department=self.dept)
+
+    def _line(self, product_name, sale_product=None, unit_price="1.10"):
+        o = Order.objects.create(
+            customer=self.cust, department=self.dept,
+            order_date=datetime.date(2026, 5, 20))
+        return OrderLine.objects.create(
+            order=o, product_name=product_name, sale_product=sale_product,
+            unit_price=Decimal(unit_price), qty_ordered=3)
+
+    def _run(self, **opts):
+        from io import StringIO
+        from django.core.management import call_command
+        out = StringIO()
+        call_command("relink_order_lines", stdout=out, **opts)
+        return out.getvalue()
+
+    # --- dry-run writes nothing ---------------------------------------------
+
+    def test_dry_run_writes_nothing(self):
+        self._sp("Pain Au Almond (Loose)")
+        line = self._line("pain au almond ( Loose )")
+        out = self._run()  # default = dry-run
+        self.assertIn("WOULD be linked", out)
+        line.refresh_from_db()
+        self.assertIsNone(line.sale_product)
+
+    # --- apply links an unambiguous spacing/case variant --------------------
+
+    def test_apply_links_spacing_case_variant(self):
+        sp = self._sp("Pain Au Almond (Loose)")
+        line = self._line("pain au almond ( Loose )")
+        self._run(apply=True)
+        line.refresh_from_db()
+        self.assertEqual(line.sale_product_id, sp.pk)
+
+    def test_apply_links_exact_name(self):
+        sp = self._sp("Croissant (Loose)")
+        line = self._line("Croissant (Loose)")
+        self._run(apply=True)
+        line.refresh_from_db()
+        self.assertEqual(line.sale_product_id, sp.pk)
+
+    # --- ambiguous + over-merge are left NULL -------------------------------
+
+    def test_ambiguous_name_left_null(self):
+        self._sp("Foo (Loose)")
+        self._sp("Foo ( Loose)")  # distinct SKU, same normalised key
+        line = self._line("Foo (  Loose  )")
+        self._run(apply=True)
+        line.refresh_from_db()
+        self.assertIsNone(line.sale_product)
+
+    def test_does_not_merge_different_pack_sizes(self):
+        f175 = self._sp("TN Rosemary Focaccia_1.75KG")
+        self._sp("TN Rosemary Focaccia_3.5KG")
+        line = self._line("TN Rosemary Focaccia_1.75KG")
+        self._run(apply=True)
+        line.refresh_from_db()
+        self.assertEqual(line.sale_product_id, f175.pk)  # the 1.75, never 3.5
+
+    def test_unmatched_name_left_null(self):
+        self._sp("Croissant (Loose)")
+        line = self._line("Discontinued Mystery Item")
+        self._run(apply=True)
+        line.refresh_from_db()
+        self.assertIsNone(line.sale_product)
+
+    # --- never overwrites an existing link ----------------------------------
+
+    def test_already_linked_line_untouched(self):
+        a = self._sp("Croissant (Loose)")
+        b = self._sp("Croissant (Pack/6)")
+        line = self._line("Croissant (Loose)", sale_product=b)  # deliberately "wrong"
+        self._run(apply=True)
+        line.refresh_from_db()
+        self.assertEqual(line.sale_product_id, b.pk)  # untouched, not re-pointed to a
+        self.assertNotEqual(line.sale_product_id, a.pk)
+
+    # --- snapshot fields are not re-snapshotted -----------------------------
+
+    def test_apply_does_not_touch_name_or_price_or_pk(self):
+        self._sp("Croissant (Loose)")
+        line = self._line("Croissant (Loose)", unit_price="9.99")
+        pk, name, price = line.pk, line.product_name, line.unit_price
+        self._run(apply=True)
+        line.refresh_from_db()
+        self.assertEqual((line.pk, line.product_name, line.unit_price),
+                         (pk, name, price))
+
+    # --- reversibility ------------------------------------------------------
+
+    def test_unlink_reverts_to_null(self):
+        self._sp("Croissant (Loose)")
+        line = self._line("Croissant (Loose)")
+        self._run(apply=True)
+        line.refresh_from_db()
+        self.assertIsNotNone(line.sale_product)
+        self._run(unlink=True, ids=str(line.pk))
+        line.refresh_from_db()
+        self.assertIsNone(line.sale_product)
+
+
 class OrderImportTests(TestCase):
     """End-to-end import of the GARDEN CAFE tab from the real workbook."""
 
