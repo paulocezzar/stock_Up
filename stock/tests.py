@@ -3,6 +3,7 @@ import re
 from decimal import Decimal
 from unittest.mock import patch
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import transaction
 from django.test import TestCase, SimpleTestCase, Client, tag
@@ -12416,6 +12417,17 @@ class ProductionCategoryGroupingTests(TestCase):
         self.cust = Customer.objects.create(name="Garden Cafe", department=self.dept)
         self.bread = Category.objects.create(name="Bread", sort_order=10)
         self.cakes = Category.objects.create(name="Cakes", sort_order=30)
+        # Two-level: Sourdough (10) and Yeasted (20) sit under Bread.
+        self.sourdough = Category.objects.create(
+            name="Sourdough", sort_order=10, parent=self.bread)
+        self.yeasted = Category.objects.create(
+            name="Yeasted", sort_order=20, parent=self.bread)
+
+    def _top(self, buckets, name):
+        return next((b for b in buckets if b["category"] == name), None)
+
+    def _sub(self, top, name):
+        return next((s for s in top["subcategories"] if s["name"] == name), None)
 
     def _sp(self, name, category=None):
         return SaleProduct.objects.create(
@@ -12428,6 +12440,10 @@ class ProductionCategoryGroupingTests(TestCase):
             order=order, sale_product=sale_product, product_name=name,
             qty_ordered=Decimal(str(qty)))
 
+    def _nest(self):
+        return production.nest_by_category(
+            production.by_sku_totals(self.dept, self.MON, self.MON))
+
     def test_category_resolved_via_fk_not_name(self):
         # SaleProduct renamed to "Sourdough v2" but the line snapshots the OLD
         # name. The FK still points at the categorised product, so the row must
@@ -12438,53 +12454,106 @@ class ProductionCategoryGroupingTests(TestCase):
         rows = production.by_sku_totals(self.dept, self.MON, self.MON)
         row = next(r for r in rows if r["product"] == "Sourdough (Loose)")
         self.assertEqual(row["cat_name"], "Bread")
-        buckets = production.bucket_by_category(rows)
+        buckets = production.nest_by_category(rows)
         self.assertEqual([b["category"] for b in buckets], ["Bread"])
 
     def test_unlinked_line_goes_to_uncategorised(self):
-        # No sale_product FK at all (retired name) → Uncategorised.
+        # No sale_product FK at all (retired name) → Uncategorised, as a direct
+        # row (it has no parent).
         self._line("Retired Loaf", 12, sale_product=None)
-        buckets = production.bucket_by_category(
-            production.by_sku_totals(self.dept, self.MON, self.MON))
+        buckets = self._nest()
         self.assertEqual([b["category"] for b in buckets], ["Uncategorised"])
         self.assertEqual(buckets[0]["subtotal"], Decimal("12"))
+        self.assertEqual(buckets[0]["direct_subtotal"], Decimal("12"))
+        self.assertEqual(buckets[0]["subcategories"], [])
 
     def test_linked_but_uncategorised_goes_to_uncategorised(self):
         # Linked to a SaleProduct that has no category → Uncategorised.
         sp = self._sp("Plain Bun", category=None)
         self._line("Plain Bun", 8, sale_product=sp)
-        buckets = production.bucket_by_category(
-            production.by_sku_totals(self.dept, self.MON, self.MON))
+        buckets = self._nest()
         self.assertEqual([b["category"] for b in buckets], ["Uncategorised"])
 
-    def test_buckets_sorted_by_sort_order_uncategorised_last(self):
+    def test_tops_sorted_by_sort_order_uncategorised_last(self):
         self._line("Mystery", 5, sale_product=None)                       # Uncategorised
         self._line("Cake", 5, sale_product=self._sp("Cake", self.cakes))  # sort 30
         self._line("Loaf", 5, sale_product=self._sp("Loaf", self.bread))  # sort 10
-        buckets = production.bucket_by_category(
-            production.by_sku_totals(self.dept, self.MON, self.MON))
+        buckets = self._nest()
         self.assertEqual([b["category"] for b in buckets],
                          ["Bread", "Cakes", "Uncategorised"])
 
-    def test_subtotals_and_grand_total_match_flat(self):
-        self._line("Loaf", 40, sale_product=self._sp("Loaf", self.bread))
-        self._line("Bun", 10, sale_product=self._sp("Bun", self.bread))
+    def test_product_on_subcategory_nests_under_parent(self):
+        # A product on Sourdough appears under Bread → Sourdough, NOT as its own
+        # top-level heading.
+        self._line("San Fran", 30, sale_product=self._sp("San Fran", self.sourdough))
+        buckets = self._nest()
+        self.assertEqual([b["category"] for b in buckets], ["Bread"])
+        bread = self._top(buckets, "Bread")
+        self.assertEqual([s["name"] for s in bread["subcategories"]], ["Sourdough"])
+        sub = self._sub(bread, "Sourdough")
+        self.assertEqual([r["product"] for r in sub["rows"]], ["San Fran"])
+        self.assertEqual(sub["subtotal"], Decimal("30"))
+        # Nothing landed directly on Bread.
+        self.assertEqual(bread["direct_rows"], [])
+        self.assertEqual(bread["direct_subtotal"], Decimal("0"))
+
+    def test_direct_on_parent_stays_under_parent_not_a_sub(self):
+        # A product on Bread itself (parent has subs, but this product isn't in
+        # one) shows as a direct row under Bread, never forced into a sub.
+        self._line("Plain Tin", 18, sale_product=self._sp("Plain Tin", self.bread))
+        self._line("San Fran", 12, sale_product=self._sp("San Fran", self.sourdough))
+        bread = self._top(self._nest(), "Bread")
+        self.assertEqual([r["product"] for r in bread["direct_rows"]], ["Plain Tin"])
+        self.assertEqual(bread["direct_subtotal"], Decimal("18"))
+        # Plain Tin must NOT appear in any subcategory.
+        sub_products = [r["product"]
+                        for s in bread["subcategories"] for r in s["rows"]]
+        self.assertNotIn("Plain Tin", sub_products)
+
+    def test_subcategories_sorted_within_parent(self):
+        self._line("Y1", 5, sale_product=self._sp("Y1", self.yeasted))    # sub sort 20
+        self._line("S1", 5, sale_product=self._sp("S1", self.sourdough))  # sub sort 10
+        bread = self._top(self._nest(), "Bread")
+        self.assertEqual([s["name"] for s in bread["subcategories"]],
+                         ["Sourdough", "Yeasted"])
+
+    def test_rollup_equals_direct_plus_subs_no_double_count(self):
+        # Bread roll-up = direct-on-Bread + Sourdough + Yeasted, counted once.
+        self._line("Plain Tin", 18, sale_product=self._sp("Plain Tin", self.bread))
+        self._line("San Fran", 30, sale_product=self._sp("San Fran", self.sourdough))
+        self._line("Sicilian", 12, sale_product=self._sp("Sicilian", self.sourdough))
+        self._line("Bloomer", 9, sale_product=self._sp("Bloomer", self.yeasted))
+        bread = self._top(self._nest(), "Bread")
+        sub_sum = sum((s["subtotal"] for s in bread["subcategories"]), Decimal("0"))
+        self.assertEqual(bread["direct_subtotal"], Decimal("18"))
+        self.assertEqual(self._sub(bread, "Sourdough")["subtotal"], Decimal("42"))
+        self.assertEqual(self._sub(bread, "Yeasted")["subtotal"], Decimal("9"))
+        # Roll-up is exactly direct + subs (no double-counting).
+        self.assertEqual(bread["subtotal"], bread["direct_subtotal"] + sub_sum)
+        self.assertEqual(bread["subtotal"], Decimal("69"))
+
+    def test_grand_total_identical_to_flat(self):
+        # Mix of all placements: direct-on-parent, two subs, a top-level
+        # category, and an uncategorised line.
+        self._line("Plain Tin", 18, sale_product=self._sp("Plain Tin", self.bread))
+        self._line("San Fran", 30, sale_product=self._sp("San Fran", self.sourdough))
+        self._line("Bloomer", 9, sale_product=self._sp("Bloomer", self.yeasted))
         self._line("Cake", 25, sale_product=self._sp("Cake", self.cakes))
         self._line("Mystery", 7, sale_product=None)
         rows = production.by_sku_totals(self.dept, self.MON, self.MON)
-        buckets = production.bucket_by_category(rows)
+        buckets = production.nest_by_category(rows)
         flat_total = sum((r["qty"] for r in rows), Decimal("0"))
-        bucket_total = sum((b["subtotal"] for b in buckets), Decimal("0"))
-        # Grouping must not change the maths.
-        self.assertEqual(bucket_total, flat_total)
-        self.assertEqual(flat_total, Decimal("82"))
+        rollup_total = sum((b["subtotal"] for b in buckets), Decimal("0"))
+        self.assertEqual(rollup_total, flat_total)
+        self.assertEqual(flat_total, Decimal("89"))
         by_cat = {b["category"]: b["subtotal"] for b in buckets}
-        self.assertEqual(by_cat["Bread"], Decimal("50"))
+        self.assertEqual(by_cat["Bread"], Decimal("57"))   # 18 + 30 + 9
         self.assertEqual(by_cat["Cakes"], Decimal("25"))
         self.assertEqual(by_cat["Uncategorised"], Decimal("7"))
 
-    def test_preview_route_groups_for_all_windows(self):
-        self._line("Loaf", 40, sale_product=self._sp("Loaf", self.bread))
+    def test_preview_route_nests_for_all_windows(self):
+        self._line("Plain Tin", 40, sale_product=self._sp("Plain Tin", self.bread))
+        self._line("San Fran", 12, sale_product=self._sp("San Fran", self.sourdough))
         self._line("Mystery", 7, sale_product=None)
         for window in production.WINDOWS:
             r = self.client.get(
@@ -12493,14 +12562,58 @@ class ProductionCategoryGroupingTests(TestCase):
             self.assertEqual(r.status_code, 200, window)
             body = r.content.decode()
             self.assertIn("Bread", body)
+            self.assertIn("Bread → Sourdough", body)   # nested sub-heading
             self.assertIn("Uncategorised", body)
-            self.assertIn("Loaf", body)
+            self.assertIn("Plain Tin", body)
 
     def test_preview_route_requires_login(self):
         c = Client()
         r = c.get("/production-cat-preview/")
         self.assertEqual(r.status_code, 302)
         self.assertIn("/login/", r.headers["Location"])
+
+
+class CategoryHierarchyTests(TestCase):
+    """Two-level Category hierarchy: clean() enforcement + hierarchy __str__."""
+
+    def setUp(self):
+        self.bread = Category.objects.create(name="Bread", sort_order=10)
+        self.sourdough = Category.objects.create(
+            name="Sourdough", sort_order=10, parent=self.bread)
+
+    def test_str_includes_parent(self):
+        self.assertEqual(str(self.bread), "Bread")
+        self.assertEqual(str(self.sourdough), "Bread → Sourdough")
+
+    def test_clean_rejects_third_level(self):
+        # Pointing a new category at a SUBcategory (Sourdough) is a 3rd level.
+        deeper = Category(name="San Fran", parent=self.sourdough)
+        with self.assertRaises(ValidationError):
+            deeper.clean()
+
+    def test_clean_rejects_demoting_a_parent(self):
+        # Bread already has a child, so it can't itself become a subcategory.
+        other = Category.objects.create(name="Tarts", sort_order=20)
+        self.bread.parent = other
+        with self.assertRaises(ValidationError):
+            self.bread.clean()
+
+    def test_clean_rejects_self_parent(self):
+        self.bread.parent = self.bread
+        with self.assertRaises(ValidationError):
+            self.bread.clean()
+
+    def test_clean_allows_valid_subcategory(self):
+        # Top-level parent, no children of its own → fine.
+        ok = Category(name="Yeasted", parent=self.bread)
+        ok.clean()  # must not raise
+
+    def test_delete_parent_promotes_children_not_deletes(self):
+        # SET_NULL: deleting Bread leaves Sourdough alive, now top-level.
+        self.bread.delete()
+        self.sourdough.refresh_from_db()
+        self.assertIsNone(self.sourdough.parent_id)
+        self.assertTrue(Category.objects.filter(pk=self.sourdough.pk).exists())
 
 
 class SaleProductCategoryAdminActionTests(TestCase):

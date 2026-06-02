@@ -2941,7 +2941,7 @@ def production_cat_preview_view(request):
     anchor = _parse_order_date(request.GET.get("date"))
     start, end, label = production.window_range(window, anchor)
     rows = production.by_sku_totals(dept, start, end)
-    buckets = production.bucket_by_category(rows)
+    buckets = production.nest_by_category(rows)
     total_qty = sum((r["qty"] for r in rows), Decimal("0"))
     return render(request, "stock/production_cat_preview.html", {
         "window": window,

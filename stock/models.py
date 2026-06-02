@@ -1,5 +1,6 @@
 import datetime
 from decimal import Decimal
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import F, ExpressionWrapper, DecimalField, Sum, Q
 
@@ -465,6 +466,17 @@ class Category(models.Model):
         default=100,
         help_text="Lower sorts first on the bake sheet (Bread=10, "
                   "Pastry=20…). Ties break by name.")
+    # Optional parent for a two-level hierarchy (Bread → Sourdough). parent
+    # NULL = top-level category; parent set = subcategory. Exactly two levels:
+    # a subcategory can't have its own children (enforced by clean()). SET_NULL
+    # so deleting a parent promotes its children to top-level rather than
+    # deleting them or their products.
+    parent = models.ForeignKey(
+        "self", related_name="children",
+        on_delete=models.SET_NULL, null=True, blank=True,
+        help_text="Top-level category this one sits under. Blank = this IS a "
+                  "top-level category. Only two levels are allowed — a "
+                  "subcategory can't have its own subcategories.")
     active = models.BooleanField(default=True)
     created = models.DateTimeField(auto_now_add=True)
     updated = models.DateTimeField(auto_now=True)
@@ -474,7 +486,31 @@ class Category(models.Model):
         verbose_name_plural = "categories"
 
     def __str__(self):
+        # Include the parent so the path is unambiguous everywhere a category
+        # is rendered (admin column, the SaleProduct category dropdown, the
+        # bulk-assign action): "Bread", "Bread → Sourdough".
+        if self.parent_id:
+            return f"{self.parent.name} → {self.name}"
         return self.name
+
+    def clean(self):
+        # Enforce exactly two levels. clean() runs on every admin save (the
+        # only entry path for categories), backing up the top-level-only parent
+        # dropdown in CategoryAdmin.
+        if self.parent_id is None:
+            return
+        if self.pk and self.parent_id == self.pk:
+            raise ValidationError({"parent": "A category can't be its own parent."})
+        # No grandchildren: the chosen parent must itself be top-level.
+        if self.parent.parent_id is not None:
+            raise ValidationError(
+                {"parent": "Only two levels allowed — the chosen parent is "
+                           "itself a subcategory."})
+        # Can't demote a category that already has children into a child.
+        if self.pk and self.children.exists():
+            raise ValidationError(
+                {"parent": "This category has subcategories, so it can't "
+                           "become a subcategory itself."})
 
 
 class SaleProduct(models.Model):

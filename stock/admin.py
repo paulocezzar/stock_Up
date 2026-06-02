@@ -83,10 +83,19 @@ class TrayDeliveryAdmin(admin.ModelAdmin):
 
 @admin.register(Category)
 class CategoryAdmin(admin.ModelAdmin):
-    list_display = ("name", "sort_order", "active")
+    list_display = ("name", "parent", "sort_order", "active")
+    list_filter = ("parent",)
     list_editable = ("sort_order", "active")
     ordering = ("sort_order", "name")
     search_fields = ("name",)
+
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        # The parent dropdown only offers top-level categories — a subcategory
+        # can't be a parent — enforcing the two-level rule at the point of
+        # entry. Category.clean() is the backstop (self-parent / has-children).
+        if db_field.name == "parent":
+            kwargs["queryset"] = Category.objects.filter(parent__isnull=True)
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
 
 
 class CategoryAssignForm(forms.Form):

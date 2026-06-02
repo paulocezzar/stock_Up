@@ -104,6 +104,13 @@ def by_sku_totals(dept, start, end):
         # product is uncategorised, both come back NULL → Uncategorised bucket.
         cat_name=Min("sale_product__category__name"),
         cat_sort=Min("sale_product__category__sort_order"),
+        # One more hop up the FK to the category's PARENT (two-level hierarchy).
+        # Same Min() reasoning: all linked lines for a product_name share one
+        # SaleProduct → one category → one parent, so Min() picks that single
+        # value; NULL (unlinked, uncategorised, or a top-level category that has
+        # no parent) is ignored. parent_name NULL means "not a subcategory".
+        parent_name=Min("sale_product__category__parent__name"),
+        parent_sort=Min("sale_product__category__parent__sort_order"),
     ).order_by("-qty", "product_name"))
     return [
         {
@@ -111,36 +118,88 @@ def by_sku_totals(dept, start, end):
             "qty": r["qty"] or Decimal("0"),
             "cat_name": r["cat_name"],
             "cat_sort": r["cat_sort"],
+            "parent_name": r["parent_name"],
+            "parent_sort": r["parent_sort"],
         }
         for r in rows
     ]
 
 
-def bucket_by_category(rows):
-    """Group flat ``by_sku_totals`` rows under their category heading.
+def nest_by_category(rows):
+    """Nest flat ``by_sku_totals`` rows into two-level headings with parent
+    roll-up totals.
 
-    Takes the list returned by :func:`by_sku_totals` and returns
-    ``[{category, cat_sort, rows, subtotal}]`` ordered by ``cat_sort`` then
-    category name, with the Uncategorised bucket sorted last. Within each
-    bucket the rows keep their incoming order (biggest-first), so the
-    consolidation maths and per-SKU quantities are byte-for-byte identical to
-    the flat view — this only adds headings and per-category subtotals.
+    Returns::
 
-    A row's category is its resolved ``cat_name`` (via the FK); rows with a
-    NULL ``cat_name`` (unlinked or uncategorised) fall into ``Uncategorised``.
+        [
+          {"category": <top>, "sort": <top sort>,
+           "subtotal": <roll-up: direct + every sub>,
+           "direct_rows": [<rows on the top-level category itself>],
+           "direct_subtotal": <Decimal>,
+           "subcategories": [
+               {"name": <sub>, "sort": <sub sort>,
+                "rows": [...], "subtotal": <Decimal>}, ...]},
+          ...
+        ]
+
+    Tops are ordered by ``(sort, name)``; subcategories within a parent by
+    ``(sort, name)``; the Uncategorised bucket sorts last. Row order within any
+    list is preserved (biggest-first, inherited from ``by_sku_totals``).
+
+    Every subtotal and the parent roll-up is a sum of rows already present —
+    each row increments exactly one top's ``subtotal`` (via a sub OR directly),
+    never both — so there is no double-counting and the grand total
+    (Σ top subtotals) equals the flat total exactly. Grouping only adds
+    headings; the per-SKU quantities are untouched.
+
+    Placement: ``cat_name`` NULL → Uncategorised (direct). ``parent_name`` set
+    → under that parent's ``subcategories[cat_name]``. ``parent_name`` NULL but
+    ``cat_name`` set → a direct row on that top-level category.
     """
-    buckets = {}
-    for r in rows:
-        name = r["cat_name"] or UNCATEGORISED
-        sort = r["cat_sort"] if r["cat_sort"] is not None else _UNCATEGORISED_SORT
-        b = buckets.get(name)
-        if b is None:
-            b = buckets[name] = {
+    tops = {}
+
+    def _top(name, sort):
+        t = tops.get(name)
+        if t is None:
+            t = tops[name] = {
                 "category": name,
-                "cat_sort": sort,
-                "rows": [],
+                "sort": sort,
                 "subtotal": Decimal("0"),
+                "direct_rows": [],
+                "direct_subtotal": Decimal("0"),
+                "subcategories": {},  # name -> sub dict; sorted to a list at end
             }
-        b["rows"].append(r)
-        b["subtotal"] += r["qty"]
-    return sorted(buckets.values(), key=lambda b: (b["cat_sort"], b["category"]))
+        return t
+
+    for r in rows:
+        if r["cat_name"] is None:                       # unlinked / uncategorised
+            t = _top(UNCATEGORISED, _UNCATEGORISED_SORT)
+            t["direct_rows"].append(r)
+            t["direct_subtotal"] += r["qty"]
+            t["subtotal"] += r["qty"]
+        elif r["parent_name"]:                          # product on a subcategory
+            t = _top(r["parent_name"], r["parent_sort"])
+            sub = t["subcategories"].get(r["cat_name"])
+            if sub is None:
+                sub = t["subcategories"][r["cat_name"]] = {
+                    "name": r["cat_name"],
+                    "sort": (r["cat_sort"] if r["cat_sort"] is not None
+                             else _UNCATEGORISED_SORT),
+                    "rows": [],
+                    "subtotal": Decimal("0"),
+                }
+            sub["rows"].append(r)
+            sub["subtotal"] += r["qty"]
+            t["subtotal"] += r["qty"]
+        else:                                           # product on a top-level category
+            t = _top(r["cat_name"], r["cat_sort"])
+            t["direct_rows"].append(r)
+            t["direct_subtotal"] += r["qty"]
+            t["subtotal"] += r["qty"]
+
+    result = []
+    for t in sorted(tops.values(), key=lambda t: (t["sort"], t["category"])):
+        t["subcategories"] = sorted(
+            t["subcategories"].values(), key=lambda s: (s["sort"], s["name"]))
+        result.append(t)
+    return result
