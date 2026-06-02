@@ -12616,6 +12616,39 @@ class CategoryHierarchyTests(TestCase):
         self.assertTrue(Category.objects.filter(pk=self.sourdough.pk).exists())
 
 
+class CategoryAdminFormTests(TestCase):
+    """The CategoryAdmin change form exposes the parent field on add + edit,
+    with the dropdown limited to top-level categories only."""
+
+    def setUp(self):
+        U = get_user_model()
+        self.admin = U.objects.create_superuser("boss", "b@x.io", "pw")
+        self.client = Client()
+        assert self.client.login(username="boss", password="pw")
+        self.bread = Category.objects.create(name="Bread", sort_order=10)
+        self.sourdough = Category.objects.create(
+            name="Sourdough", sort_order=10, parent=self.bread)
+
+    def test_add_page_shows_parent_field(self):
+        r = self.client.get("/admin/stock/category/add/")
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, 'name="parent"')
+
+    def test_edit_page_shows_parent_field(self):
+        r = self.client.get(f"/admin/stock/category/{self.sourdough.pk}/change/")
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, 'name="parent"')
+
+    def test_parent_dropdown_excludes_subcategories(self):
+        # Bread (top-level) is offerable as a parent; Sourdough (a subcategory)
+        # is not — so you can't build a third level via the dropdown.
+        r = self.client.get("/admin/stock/category/add/")
+        form = r.context["adminform"].form
+        choices = set(form.fields["parent"].queryset)
+        self.assertIn(self.bread, choices)
+        self.assertNotIn(self.sourdough, choices)
+
+
 class SaleProductCategoryAdminActionTests(TestCase):
     """The bulk 'assign to category' admin action (third bulk layer)."""
 

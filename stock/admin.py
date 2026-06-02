@@ -88,6 +88,10 @@ class CategoryAdmin(admin.ModelAdmin):
     list_editable = ("sort_order", "active")
     ordering = ("sort_order", "name")
     search_fields = ("name",)
+    # Explicit change-form fields so `parent` always appears on the add AND
+    # edit pages (don't rely on the auto-generated field list). The dropdown is
+    # limited to top-level categories in formfield_for_foreignkey below.
+    fields = ("name", "parent", "sort_order", "active")
 
     def formfield_for_foreignkey(self, db_field, request, **kwargs):
         # The parent dropdown only offers top-level categories — a subcategory
